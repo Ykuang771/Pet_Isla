@@ -12,16 +12,19 @@ namespace IslaDesktop
     {
         public static readonly string[] ClipNames =
         {
-            "nod-Sit", "nod-SitFront", "nod-SitSide", "turn-SitFront", "turn-SitSide", "recline"
+            "idle-Sit", "idle-SitFront", "idle-SitSide", "hair-Sit", "hair-SitFront", "hair-SitSide",
+            "turn-SitFront", "turn-SitSide", "recline", "floor"
         };
 
         public static int FrameCount(string name)
         {
             switch (name)
             {
-                case "nod-Sit": case "nod-SitFront": case "nod-SitSide": return 5;
+                case "idle-Sit": case "idle-SitFront": case "idle-SitSide": return 6;
                 case "turn-SitFront": case "turn-SitSide": return 3;
-                case "recline": return 16;
+                case "hair-Sit": case "hair-SitFront": case "hair-SitSide": return 32;
+                case "recline": return 17;
+                case "floor": return 22;
                 default: throw new InvalidDataException("Unknown seated clip: " + name);
             }
         }

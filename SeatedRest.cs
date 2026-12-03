@@ -7,9 +7,13 @@ namespace IslaDesktop
     internal sealed class SeatedRest
     {
         public const double IdleSeconds = 30;
+        public const double PreviewWait = 2.35;
         public double Recline { get; private set; }
         public double Gesture { get; private set; }
-        private double lastInput, lastFrame, nextGesture, gestureStarted, velocity;
+        public bool AtNeutral { get { return Gesture < .09 || Gesture >= .92; } }
+        public bool IsPreviewing { get { return preview; } }
+        private const double CycleSeconds = 8.4;
+        private double lastInput, lastFrame, velocity;
         private bool preview;
         private double? previewStarted;
 
@@ -17,8 +21,6 @@ namespace IslaDesktop
         {
             Recline = Gesture = velocity = 0;
             lastInput = lastFrame = now;
-            nextGesture = now + 4;
-            gestureStarted = double.NegativeInfinity;
             preview = false;
             previewStarted = null;
         }
@@ -41,7 +43,13 @@ namespace IslaDesktop
             }
         }
 
-        public void Advance(double now, bool canRecline)
+        public void BeginFloorRest(double now)
+        {
+            Reset(now);
+            previewStarted = now - PreviewWait;
+        }
+
+        public void Advance(double now, bool canRecline, bool settle = false, bool floor = false)
         {
             // A delayed render tick should extend the exposure, not skip several poses.
             double dt = Math.Max(0, Math.Min(.025, now - lastFrame));
@@ -49,10 +57,28 @@ namespace IslaDesktop
             if (preview && Recline == 0 && !previewStarted.HasValue)
             {
                 previewStarted = now;
-                nextGesture = now + .18;
+                if (AtNeutral && !floor) Gesture = .20;
             }
             bool drowsy = (canRecline && now - lastInput >= IdleSeconds) ||
-                (previewStarted.HasValue && now - previewStarted.Value >= 2.35);
+                (previewStarted.HasValue && now - previewStarted.Value >= PreviewWait);
+            if (Recline == 0 && !floor)
+            {
+                if (drowsy || settle)
+                {
+                    // Close the current gesture along its nearest end before the body
+                    // changes pose. Leave the planted hips at the same seat point.
+                    if (!AtNeutral)
+                    {
+                        Gesture = Gesture < .48 ? Math.Max(0, Gesture - dt * .9) : Math.Min(1, Gesture + dt * .9);
+                        return;
+                    }
+                    Gesture = 0;
+                }
+                else
+                {
+                    Gesture = (Gesture + dt / (preview ? 4.5 : CycleSeconds)) % 1;
+                }
+            }
             // Give the drawn cels regular exposures. Ramp through a reversal so an
             // input in the middle starts from the cel that is already on screen.
             double requestedSpeed = drowsy ? .78 : -.91;
@@ -60,12 +86,7 @@ namespace IslaDesktop
             velocity += Math.Max(-limit, Math.Min(limit, requestedSpeed - velocity));
             Recline = Math.Max(0, Math.Min(1, Recline + velocity * dt));
             if (Recline == 0 || Recline == 1) velocity = 0;
-            if (now >= nextGesture && Recline == 0 && (!canRecline || now - lastInput < IdleSeconds - 2))
-            {
-                gestureStarted = now;
-                nextGesture = now + 7.6;
-            }
-            Gesture = Recline == 0 ? Math.Min(1, (now - gestureStarted) / 1.45) : 1;
+            if (Recline > 0) Gesture = 0;
         }
     }
 
