@@ -1,0 +1,42 @@
+$ErrorActionPreference = 'Stop'
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$temp = Join-Path $PSScriptRoot ('build-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temp | Out-Null
+$exe = Join-Path $temp 'IslaDesktop.exe'
+$baker = Join-Path $temp 'IslaMotionBake.exe'
+$motions = Join-Path $temp 'motions.zip'
+$bakeLog = "$motions.error.txt"
+try {
+    $base = Join-Path $PSScriptRoot 'art\base.png'
+    $poses = Join-Path $PSScriptRoot 'art\poses.png'
+    $extra = Join-Path $PSScriptRoot 'art\extra.png'
+    $finish = Join-Path $PSScriptRoot 'art\finish.png'
+    $walkRedraw = Join-Path $PSScriptRoot 'art\walk-redraw.png'
+    $seatCels = Join-Path $PSScriptRoot 'art\seat-cels.png'
+    $seatManifest = Join-Path $PSScriptRoot 'art\seat-cels.csv'
+    $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+        '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
+        '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
+        "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
+        "/reference:$framework/WPF/PresentationFramework.dll")
+    $sources = @('ArtAndPhysics.cs', 'IdleStage.cs', 'IslaDesktop.cs', 'MotionFrames.cs', 'Planner.cs',
+        'SeatArtwork.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $compiler = Join-Path $framework 'csc.exe'
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" @sources
+    if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
+    $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
+        throw "Isla animation bake failed ($($process.ExitCode))"
+    }
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" @sources
+    if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
+    $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
+    if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
+    else { [IO.File]::Move($exe, $destination) }
+    Get-Item -LiteralPath $destination
+}
+finally {
+    foreach ($item in $exe,$baker,$motions,$bakeLog) { if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item } }
+    Remove-Item -LiteralPath $temp
+}

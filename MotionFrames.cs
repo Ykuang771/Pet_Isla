@@ -1,0 +1,623 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace IslaDesktop
+{
+    internal sealed class MotionFrames
+    {
+        public const int Width = 182, Height = 231, AnchorX = 91, AnchorY = 174;
+        internal const int Density = 2;
+        private const int PixelWidth = Width * Density, PixelHeight = Height * Density, Steps = 8;
+        public static readonly Pose[] Walk = { Pose.Contact, Pose.Recoil, Pose.Passing, Pose.Reach,
+            Pose.ContactFar, Pose.RecoilFar, Pose.PassingFar, Pose.ReachFar };
+        public static readonly Pose[] Rest = { Pose.Sit, Pose.SitFront, Pose.SitSide, Pose.Lie };
+        private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
+        private const int WalkFrames = 64;
+        private readonly BitmapSource[] walkHair = new BitmapSource[WalkFrames];
+        private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
+        private BitmapSource neutralHair;
+        private WalkCycle walkCycle;
+        private DrawingImage walkNeutral;
+        private readonly Dictionary<string, DrawingImage[]> transitions = new Dictionary<string, DrawingImage[]>();
+        private readonly Dictionary<Pose, DrawingImage> stills = new Dictionary<Pose, DrawingImage>();
+        private readonly Dictionary<string, DrawingImage[]> restSequences = new Dictionary<string, DrawingImage[]>();
+        private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
+        private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
+
+        private static string Key(Pose a, Pose b) { return a + "-" + b; }
+
+        private static bool UsesWalkDrawing(Pose a, Pose b)
+        {
+            return Array.IndexOf(Walk, a) >= 0 || Array.IndexOf(Walk, b) >= 0;
+        }
+
+        private static bool UsesCompleteDrawing(Pose a, Pose b)
+        {
+            return UsesWalkDrawing(a, b) || Array.IndexOf(Rest, a) > 0 || Array.IndexOf(Rest, b) > 0;
+        }
+
+        public bool Connects(Pose a, Pose b)
+        {
+            return a == b || UsesCompleteDrawing(a, b) || transitions.ContainsKey(Key(a, b)) || transitions.ContainsKey(Key(b, a));
+        }
+
+        public int Validate()
+        {
+            foreach (Pose pose in Enum.GetValues(typeof(Pose)))
+                if (!stills.ContainsKey(pose)) throw new InvalidDataException("Missing key drawing " + pose);
+            foreach (var pair in Pairs())
+                for (int i = 1; i < Steps; i++)
+                    if (At(pair.Item1, pair.Item2, i / (double)Steps) == null)
+                        throw new InvalidDataException("Incomplete transition " + Key(pair.Item1, pair.Item2));
+            ValidateWalkDrawings();
+            foreach (string name in SeatArtwork.ClipNames)
+            {
+                var frames = restSequences[name];
+                if (frames.Length != SeatArtwork.FrameCount(name) || frames.Any(frame => frame == null))
+                    throw new InvalidDataException("Incomplete seated animation " + name);
+            }
+            return stills.Count + transitions.Values.Sum(frames => frames.Length) + walking.Length + 1 +
+                restSequences.Values.Sum(frames => frames.Length);
+        }
+
+        private void ValidateWalkDrawings()
+        {
+            WalkCycle.Validate();
+            if (walkNeutral == null) throw new InvalidDataException("Missing neutral walk drawing");
+            for (int frame = 0; frame < WalkFrames; frame++)
+                if (walking[frame] == null)
+                    throw new InvalidDataException("Missing walk drawing " + frame);
+            for (int i = 0; i < Walk.Length; i++)
+            {
+                var pose = Walk[i];
+                var bounds = VisibleBounds(stills[pose]);
+                if (Math.Abs(bounds.Top - (AnchorY - 154)) > 2 || Math.Abs(bounds.Bottom - AnchorY) > 2)
+                    throw new InvalidDataException("Unregistered walk drawing " + pose);
+
+            }
+            foreach (var from in stills.Keys)
+            foreach (var to in stills.Keys)
+            {
+                if (!UsesWalkDrawing(from, to)) continue;
+                if (transitions.ContainsKey(Key(from, to))) throw new InvalidDataException("Unexpected gait morph " + Key(from, to));
+                for (int frame = 0; frame <= 120; frame++)
+                    if (At(from, to, frame / 120d) != stills[frame < 60 ? from : to])
+                        throw new InvalidDataException("Gait must use a complete drawing: " + Key(from, to));
+            }
+        }
+
+        public DrawingImage WalkingAt(double cycles, double strength)
+        {
+            if (strength <= 0) return walkNeutral;
+            double phase = cycles - Math.Floor(cycles);
+            int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
+            if (strength >= 1) return walking[frame];
+            return walkCycle.Draw(phase, strength, walkCycle.BakeHair(phase, strength));
+        }
+
+        public DrawingImage At(Pose a, Pose b, double t)
+        {
+            if (UsesCompleteDrawing(a, b)) return stills[t < .5 ? a : b];
+            int frame = (int)Math.Round(Math.Max(0, Math.Min(1, t)) * Steps);
+            if (a == b || frame == 0) return stills[a];
+            if (frame == Steps) return stills[b];
+            DrawingImage[] frames;
+            if (transitions.TryGetValue(Key(a, b), out frames)) return frames[frame - 1];
+            if (transitions.TryGetValue(Key(b, a), out frames)) return frames[Steps - frame - 1];
+            throw new InvalidDataException("Missing motion " + Key(a, b));
+        }
+
+        public Rect SeatedBounds(Pose pose = Pose.Sit)
+        {
+            var bounds = VisibleBounds(stills[pose]);
+            bounds.Offset(-AnchorX, -AnchorY);
+            return bounds;
+        }
+
+        public Rect RestingBounds(Pose pose) { return restBounds[pose]; }
+
+        private static readonly double[] NodCues = { .10, .21, .36, .47, .56 };
+
+        public DrawingImage RestingAt(Pose pose, double recline, double gesture)
+        {
+            if (pose == Pose.Lie || recline >= 1) return stills[Pose.Lie];
+            if (recline <= 0)
+            {
+                var nod = restSequences["nod-" + pose];
+                for (int i = 0; i < NodCues.Length; i++)
+                    if (gesture < NodCues[i]) return i == 0 ? stills[pose] : nod[i];
+                return stills[pose];
+            }
+            var frames = reclines[pose];
+            return frames[(int)Math.Round(recline * (frames.Length - 1))];
+        }
+
+        private void RegisterRestBounds()
+        {
+            foreach (var pose in Rest)
+            {
+                var bounds = VisibleBounds(stills[pose]);
+                if (pose != Pose.Lie)
+                {
+                    IEnumerable<DrawingImage> frames = new[] { stills[pose] };
+                    if (pose != Pose.Sit) frames = frames.Concat(restSequences["turn-" + pose]);
+                    reclines.Add(pose, frames.Concat(restSequences["recline"]).ToArray());
+                    foreach (var frame in reclines[pose].Concat(restSequences["nod-" + pose]))
+                        bounds.Union(VisibleBounds(frame));
+                }
+                bounds.Offset(-AnchorX, -AnchorY);
+                restBounds.Add(pose, bounds);
+            }
+        }
+
+        public static Rect VisibleBounds(DrawingImage frame)
+        {
+            return ((DrawingGroup)frame.Drawing).Children[1].Bounds;
+        }
+
+        private static IEnumerable<Tuple<Pose, Pose>> Pairs()
+        {
+            foreach (var path in new[] {
+                new[] { Pose.Idle, Pose.Crouch, Pose.PushOff, Pose.Rise, Pose.Air, Pose.Descend, Pose.Land, Pose.Sit },
+                new[] { Pose.Sit, Pose.Crouch }, new[] { Pose.Sit, Pose.Idle },
+                new[] { Pose.Sit, Pose.Pat }, new[] { Pose.Land, Pose.Idle },
+                new[] { Pose.Climb, Pose.ClimbFar, Pose.Air },
+                new[] { Pose.Idle, Pose.Dance, Pose.DanceFar, Pose.Idle },
+                new[] { Pose.Idle, Pose.Pat }, new[] { Pose.Idle, Pose.Tea, Pose.Sip }, new[] { Pose.Tea, Pose.Idle },
+                new[] { Pose.Idle, Pose.Biscuit }
+            })
+                for (int i = 1; i < path.Length; i++) yield return Tuple.Create(path[i - 1], path[i]);
+            foreach (Pose pose in Enum.GetValues(typeof(Pose)))
+                if (pose != Pose.Idle && !UsesCompleteDrawing(Pose.Idle, pose)) yield return Tuple.Create(Pose.Idle, pose);
+        }
+
+        public static void Bake(string path)
+        {
+            var art = Art.Load();
+            var seated = SeatArtwork.Load();
+            foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })
+                art.Add(pose, seated["nod-" + pose][0]);
+            art.Add(Pose.Lie, seated["recline"].Last());
+            var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));
+            var reduced = art.ToDictionary(item => item.Key, item => Raster(item.Value, 1));
+            foreach (var pose in IdleGestures)
+                images.Add(pose, IdleGesture(images[Pose.Idle], pose, 1));
+            using (var file = File.Create(path))
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+            {
+                foreach (var item in art) WriteStill(zip, item.Key, item.Value);
+                var contact = art[Pose.Contact];
+                var recoil = art[Pose.Recoil];
+                var cycle = new WalkCycle(contact.Image, SpriteBounds(contact), recoil.Image, SpriteBounds(recoil));
+                WritePng(zip, "gait/neutral.png", cycle.BakeHair(0, 0), WalkCycle.HairBounds);
+                for (int frame = 0; frame < WalkFrames; frame++)
+                    WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)WalkFrames, 1), WalkCycle.HairBounds);
+                foreach (var pose in IdleGestures) Write(zip, pose.ToString(), images[pose]);
+                foreach (var clip in seated)
+                {
+                    for (int i = 0; i < clip.Value.Length; i++)
+                    {
+                        Sprite cel = clip.Value[i];
+                        WritePng(zip, "seated/" + clip.Key + "/" + i + ".png", cel.Image, SpriteBounds(cel));
+                    }
+                }
+                var made = new HashSet<string>();
+                foreach (var pair in Pairs())
+                {
+                    string key = Key(pair.Item1, pair.Item2);
+                    if (made.Contains(Key(pair.Item2, pair.Item1)) || !made.Add(key)) continue;
+                    if (Array.IndexOf(IdleGestures, pair.Item2) >= 0)
+                    {
+                        for (int i = 1; i < Steps; i++)
+                            Write(zip, key + "/" + i, IdleGesture(images[Pose.Idle], pair.Item2, i / (double)Steps));
+                        continue;
+                    }
+                    var a = images[pair.Item1]; var b = images[pair.Item2];
+                    var forward = new PatchFlow(reduced[pair.Item1], reduced[pair.Item2], pair.Item1, pair.Item2);
+                    var backward = new PatchFlow(reduced[pair.Item2], reduced[pair.Item1], pair.Item2, pair.Item1);
+                    for (int i = 1; i < Steps; i++)
+                        Write(zip, key + "/" + i, Warp(a, b, forward, backward, i / (double)Steps));
+                }
+            }
+        }
+
+        private static Rect SpriteBounds(Sprite sprite)
+        {
+            return new Rect(AnchorX - sprite.Width * sprite.AnchorX, AnchorY - sprite.Height * sprite.AnchorY,
+                sprite.Width, sprite.Height);
+        }
+
+        private static void WriteStill(ZipArchive zip, Pose pose, Sprite sprite)
+        {
+            WritePng(zip, pose + ".png", sprite.Image, SpriteBounds(sprite));
+        }
+
+        private static void WritePng(ZipArchive zip, string name, BitmapSource image, Rect bounds)
+        {
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var png = new MemoryStream())
+            using (var writer = new BinaryWriter(zip.CreateEntry(name, CompressionLevel.Fastest).Open()))
+            {
+                encoder.Save(png);
+                writer.Write(bounds.X);
+                writer.Write(bounds.Y);
+                writer.Write(bounds.Width);
+                writer.Write(bounds.Height);
+                png.Position = 0;
+                png.CopyTo(writer.BaseStream);
+            }
+        }
+
+        private static DrawingImage Drawing(BitmapSource bitmap, Rect bounds)
+        {
+            var drawing = new DrawingGroup();
+            using (var dc = drawing.Open())
+            {
+                dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, Width, Height));
+                dc.DrawImage(bitmap, bounds);
+            }
+            var image = new DrawingImage(drawing);
+            image.Freeze();
+            return image;
+        }
+
+        private static void Write(ZipArchive zip, string name, byte[] pixels, int density = Density)
+        {
+            int width = Width * density, height = Height * density;
+            int left = width, right = 0, top = height, bottom = 0;
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    if (pixels[(y * width + x) * 4 + 3] <= 3) continue;
+                    left = Math.Min(left, x); right = Math.Max(right, x + 1);
+                    top = Math.Min(top, y); bottom = Math.Max(bottom, y + 1);
+                }
+            if (right <= left || bottom <= top) throw new InvalidDataException("Empty frame " + name);
+            using (var writer = new BinaryWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open()))
+            {
+                writer.Write((ushort)left); writer.Write((ushort)top);
+                writer.Write((ushort)(right - left)); writer.Write((ushort)(bottom - top));
+                for (int y = top; y < bottom; y++) writer.Write(pixels, (y * width + left) * 4, (right - left) * 4);
+            }
+        }
+
+        public static MotionFrames Load()
+        {
+            var bank = new MotionFrames();
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Motions.zip"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                foreach (var entry in zip.Entries)
+                {
+                    if (entry.Name.EndsWith(".png", StringComparison.Ordinal))
+                    {
+                        using (var data = new BinaryReader(entry.Open()))
+                        using (var png = new MemoryStream())
+                        {
+                            var bounds = new Rect(data.ReadDouble(), data.ReadDouble(), data.ReadDouble(), data.ReadDouble());
+                            data.BaseStream.CopyTo(png);
+                            png.Position = 0;
+                            var original = BitmapFrame.Create(png, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                            if (entry.FullName.StartsWith("gait/", StringComparison.Ordinal))
+                            {
+                                original.Freeze();
+                                if (entry.Name == "neutral.png") bank.neutralHair = original;
+                                else bank.walkHair[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = original;
+                            }
+                            else if (entry.FullName.StartsWith("seated/", StringComparison.Ordinal))
+                            {
+                                string clip = entry.FullName.Split('/')[1];
+                                DrawingImage[] frames;
+                                if (!bank.restSequences.TryGetValue(clip, out frames))
+                                {
+                                    frames = new DrawingImage[SeatArtwork.FrameCount(clip)];
+                                    bank.restSequences.Add(clip, frames);
+                                }
+                                frames[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
+                            }
+                            else
+                            {
+                                var pose = (Pose)Enum.Parse(typeof(Pose), Path.GetFileNameWithoutExtension(entry.Name));
+                                bank.stills.Add(pose, Drawing(original, bounds));
+                            }
+                        }
+                        continue;
+                    }
+                    byte[] pixels;
+                    string[] parts = entry.FullName.Split('/');
+                    int density = Density;
+                    int x, y, width, height;
+                    using (var data = new BinaryReader(entry.Open()))
+                    {
+                        x = data.ReadUInt16(); y = data.ReadUInt16(); width = data.ReadUInt16(); height = data.ReadUInt16();
+                        if (width == 0 || height == 0 || x + width > Width * density || y + height > Height * density)
+                            throw new InvalidDataException(entry.FullName);
+                        pixels = data.ReadBytes(width * height * 4);
+                        if (pixels.Length != width * height * 4) throw new InvalidDataException(entry.FullName);
+                    }
+                    var bitmap = BitmapSource.Create(width, height, 96 * density, 96 * density, PixelFormats.Pbgra32, null, pixels, width * 4);
+                    bitmap.Freeze();
+                    var image = Drawing(bitmap, new Rect(x / (double)density, y / (double)density, bitmap.Width, bitmap.Height));
+                    if (parts.Length == 1) bank.stills.Add((Pose)Enum.Parse(typeof(Pose), parts[0]), image);
+                    else
+                    {
+                        DrawingImage[] frames;
+                        if (!bank.transitions.TryGetValue(parts[0], out frames))
+                            bank.transitions.Add(parts[0], frames = new DrawingImage[Steps - 1]);
+                        frames[Int32.Parse(parts[1]) - 1] = image;
+                    }
+                }
+            var contact = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Contact].Drawing).Children[1];
+            var recoil = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Recoil].Drawing).Children[1];
+            bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, (BitmapSource)recoil.ImageSource, recoil.Rect);
+            bank.walkNeutral = bank.walkCycle.Draw(0, 0, bank.neutralHair);
+            for (int frame = 0; frame < WalkFrames; frame++)
+                bank.walking[frame] = bank.walkCycle.Draw(frame / (double)WalkFrames, 1, bank.walkHair[frame]);
+            bank.RegisterRestBounds();
+            return bank;
+        }
+
+        private static byte[] Raster(Sprite sprite, int density)
+        {
+            var drawing = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(drawing, BitmapScalingMode.HighQuality);
+            using (var dc = drawing.RenderOpen())
+                dc.DrawImage(sprite.Image, SpriteBounds(sprite));
+            var raster = new RenderTargetBitmap(Width * density, Height * density, 96 * density, 96 * density, PixelFormats.Pbgra32);
+            raster.Render(drawing);
+            var pixels = new byte[Width * Height * density * density * 4];
+            raster.CopyPixels(pixels, Width * density * 4, 0);
+            return pixels;
+        }
+
+        private static byte[] Warp(byte[] a, byte[] b, PatchFlow forward, PatchFlow backward, double t)
+        {
+            var frame = new byte[PixelWidth * PixelHeight * 4];
+            var p = new double[4]; var q = new double[4];
+            double first = (1 - t) * (1 - t), second = t * t;
+            double blend = second / (first + second);
+            for (int y = 0; y < PixelHeight; y++)
+                for (int x = 0; x < PixelWidth; x++)
+                {
+                    double logicalX = x / (double)Density, logicalY = y / (double)Density;
+                    Vector f = forward.At(logicalX, logicalY), g = backward.At(logicalX, logicalY);
+                    f = forward.At(logicalX - f.X * t, logicalY - f.Y * t);
+                    g = backward.At(logicalX - g.X * (1 - t), logicalY - g.Y * (1 - t));
+                    Sample(a, x - f.X * t * Density, y - f.Y * t * Density, p);
+                    Sample(b, x - g.X * (1 - t) * Density, y - g.Y * (1 - t) * Density, q);
+                    int offset = (y * PixelWidth + x) * 4;
+                    double summed = p[3] * (1 - blend) + q[3] * blend;
+                    if (summed <= 79) continue;
+                    double alpha = (summed - 79) * 255 / (255 - 79), contrast = alpha / summed;
+                    double inkBlend = blend;
+                    if (p[3] > 224 && q[3] > 224 && Math.Abs((p[0] + 2 * p[1] + p[2]) - (q[0] + 2 * q[1] + q[2])) > 190)
+                        inkBlend = blend < .5 ? blend * .42 : 1 - (1 - blend) * .42;
+                    for (int c = 0; c < 3; c++) frame[offset + c] = (byte)Math.Round(Math.Min(alpha, (p[c] * (1 - inkBlend) + q[c] * inkBlend) * contrast));
+                    frame[offset + 3] = (byte)Math.Round(alpha);
+                }
+            RemoveDetachedPixels(frame);
+            return frame;
+        }
+
+        private static byte[] IdleGesture(byte[] idle, Pose pose, double amount)
+        {
+            var frame = new byte[idle.Length];
+            var pixel = new double[4];
+            for (int y = 0; y < PixelHeight; y++)
+                for (int x = 0; x < PixelWidth; x++)
+                {
+                    double dx = x / (double)Density, dy = y / (double)Density;
+                    double head = Ease((76 - dy) / 25);
+                    double sx = dx, sy = dy;
+                    switch (pose)
+                    {
+                        case Pose.IdleBlink:
+                            sy += BlinkOffset(dx, dy, 93, 42.6, 4.1) * amount;
+                            sy += BlinkOffset(dx, dy, 101, 42.1, 2.9) * amount;
+                            break;
+                        case Pose.IdleLook:
+                            sx += (2.2 + (dy - 44) * .065) * head * amount;
+                            sy -= (dx - 94) * .075 * head * amount;
+                            break;
+                    }
+                    Sample(idle, sx * Density, sy * Density, pixel);
+                    int at = (y * PixelWidth + x) * 4;
+                    for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
+                }
+            return frame;
+        }
+
+        private static double BlinkOffset(double x, double y, double centerX, double centerY, double radius)
+        {
+            double vertical = y - centerY;
+            return vertical * 2.2 * Ease(1 - Math.Abs(x - centerX) / (radius + 1.8)) *
+                Ease(1 - Math.Abs(vertical) / 4.1);
+        }
+
+        private static double Ease(double value)
+        {
+            value = Math.Max(0, Math.Min(1, value));
+            return value * value * (3 - 2 * value);
+        }
+
+        internal static void RemoveDetachedPixels(byte[] frame, int width = PixelWidth)
+        {
+            var component = new int[frame.Length / 4];
+            var queue = new int[component.Length];
+            int largest = 0, size = 0, tag = 0;
+            for (int pixel = 0; pixel < component.Length; pixel++)
+            {
+                if (component[pixel] != 0 || frame[pixel * 4 + 3] < 32) continue;
+                int begin = 0, end = 0;
+                tag++;
+                AddPixel(frame, component, queue, tag, pixel, ref end);
+                while (begin < end)
+                {
+                    int at = queue[begin++];
+                    if (at % width > 0) AddPixel(frame, component, queue, tag, at - 1, ref end);
+                    if (at % width < width - 1) AddPixel(frame, component, queue, tag, at + 1, ref end);
+                    if (at >= width) AddPixel(frame, component, queue, tag, at - width, ref end);
+                    if (at + width < component.Length) AddPixel(frame, component, queue, tag, at + width, ref end);
+                }
+                if (end > size) { size = end; largest = tag; }
+            }
+            for (int i = 0; i < component.Length; i++)
+            {
+                if (component[i] == 0 || component[i] == largest) continue;
+                Array.Clear(frame, i * 4, 4);
+            }
+        }
+
+        private static void AddPixel(byte[] frame, int[] component, int[] queue, int tag, int p, ref int end)
+        {
+            if (component[p] != 0 || frame[p * 4 + 3] < 32) return;
+            component[p] = tag;
+            queue[end++] = p;
+        }
+
+        // Head, shoulder, hip, then each knee, ankle, elbow and wrist. Coordinates use the shared foot anchor.
+        private static readonly Dictionary<Pose, int[]> Landmarks = new Dictionary<Pose, int[]>
+        {
+            { Pose.Crouch,     new[] { 116,71, 103,92, 83,118, 103,133, 87,161, 106,129, 91,159, 83,105, 66,114, 90,103, 73,110 } },
+            { Pose.PushOff,    new[] { 97,35, 91,60, 82,96, 117,116, 145,127, 62,121, 41,159, 108,52, 128,41, 110,33, 119,19 } },
+            { Pose.Rise,       new[] { 102,76, 98,96, 88,126, 113,136, 87,153, 100,134, 80,167, 93,110, 107,108, 110,113, 124,109 } },
+            { Pose.Air,        new[] { 111,91, 96,108, 81,134, 110,141, 75,161, 103,138, 83,153, 79,117, 60,123, 86,110, 66,116 } },
+            { Pose.Descend,    new[] { 97,48, 88,73, 75,109, 95,131, 114,157, 100,130, 121,159, 68,88, 54,110, 72,90, 57,106 } },
+            { Pose.Land,       new[] { 104,62, 92,86, 84,114, 101,132, 84,162, 97,133, 88,164, 99,105, 116,106, 109,101, 123,94 } }
+        };
+
+        private static void Sample(byte[] pixels, double x, double y, double[] values)
+        {
+            int l = (int)Math.Floor(x), t = (int)Math.Floor(y);
+            if (l < 0 || t < 0 || l >= PixelWidth - 1 || t >= PixelHeight - 1) { Array.Clear(values, 0, 4); return; }
+            double u = x - l, v = y - t;
+            int stride = PixelWidth * 4, index = t * stride + 4 * l;
+            for (int c = 0; c < 4; c++, index++) values[c] =
+                (pixels[index] * (1 - u) + pixels[index + 4] * u) * (1 - v) +
+                (pixels[index + stride] * (1 - u) + pixels[index + stride + 4] * u) * v;
+        }
+
+        // Search overlapping patches of silhouette and luminosity on the aligned key drawings.
+        private sealed class PatchFlow
+        {
+            private const int Gap = 7, Search = 28;
+            private const int Columns = Width / Gap + 1, Rows = Height / Gap + 1;
+            private readonly Vector[] field;
+
+            public PatchFlow(byte[] from, byte[] to, Pose fromPose, Pose toPose)
+            {
+                var a = Features(from); var b = Features(to);
+                int[] fromJoints, toJoints;
+                Landmarks.TryGetValue(fromPose, out fromJoints);
+                Landmarks.TryGetValue(toPose, out toJoints);
+                bool guided = fromJoints != null && toJoints != null;
+                var vectors = new Vector[Columns * Rows];
+                var weight = new int[vectors.Length];
+                for (int row = 0; row < Rows; row++)
+                    for (int column = 0; column < Columns; column++)
+                    {
+                        int x = column * Gap, y = row * Gap, at = row * Columns + column;
+                        int energy = 0;
+                        for (int j = -4; j <= 4; j += 2)
+                            for (int i = -4; i <= 4; i += 2) energy += Value(a, x + i, y + j) >> 8;
+                        if (energy < 200) continue;
+                        weight[at] = energy;
+                        Vector expected = guided ? Estimate(fromJoints, toJoints, x, y) : new Vector();
+                        int expectedX = (int)Math.Round(expected.X), expectedY = (int)Math.Round(expected.Y);
+                        int search = guided ? 16 : Search;
+                        int constraint = guided ? 112 : 6;
+                        int bestX = 0, bestY = 0, best = Int32.MaxValue;
+                        for (int dy = expectedY - search; dy <= expectedY + search; dy += 4)
+                            for (int dx = expectedX - search; dx <= expectedX + search; dx += 4)
+                                Consider(a, b, x, y, dx, dy, expectedX, expectedY, constraint, ref bestX, ref bestY, ref best);
+                        int coarseX = bestX, coarseY = bestY;
+                        for (int dy = coarseY - 3; dy <= coarseY + 3; dy++)
+                            for (int dx = coarseX - 3; dx <= coarseX + 3; dx++)
+                                Consider(a, b, x, y, dx, dy, expectedX, expectedY, constraint, ref bestX, ref bestY, ref best);
+                        vectors[at] = guided ? new Vector(bestX, bestY) * .77 + expected * .23 : new Vector(bestX, bestY);
+                    }
+                field = new Vector[vectors.Length];
+                for (int row = 0; row < Rows; row++)
+                    for (int column = 0; column < Columns; column++)
+                    {
+                        int at = row * Columns + column;
+                        Vector sum = new Vector();
+                        int total = 0;
+                        for (int j = Math.Max(0, row - 2); j <= Math.Min(Rows - 1, row + 2); j++)
+                            for (int i = Math.Max(0, column - 2); i <= Math.Min(Columns - 1, column + 2); i++)
+                            {
+                                int n = j * Columns + i;
+                                int importance = weight[n] * (7 - 2 * (Math.Abs(i - column) + Math.Abs(j - row)));
+                                if (importance <= 0) continue;
+                                sum += vectors[n] * importance;
+                                total += importance;
+                            }
+                        field[at] = total > 0 ? sum / total : new Vector();
+                    }
+            }
+
+            private static Vector Estimate(int[] a, int[] b, int x, int y)
+            {
+                Vector sum = new Vector();
+                double total = 0;
+                for (int i = 0; i < a.Length; i += 2)
+                {
+                    int dx = x - a[i], dy = y - a[i + 1];
+                    double falloff = dx * dx + dy * dy + 65;
+                    double weight = 1 / (falloff * falloff);
+                    sum += new Vector(b[i] - a[i], b[i + 1] - a[i + 1]) * weight;
+                    total += weight;
+                }
+                return sum / total;
+            }
+
+            private static void Consider(int[] a, int[] b, int x, int y, int dx, int dy, int expectedX, int expectedY, int constraint, ref int bestX, ref int bestY, ref int best)
+            {
+                int shiftX = dx - expectedX, shiftY = dy - expectedY;
+                int cost = constraint * (shiftX * shiftX + shiftY * shiftY);
+                for (int j = -4; j <= 4; j += 2)
+                    for (int i = -4; i <= 4; i += 2)
+                    {
+                        int p = Value(a, x + i, y + j), q = Value(b, x + i + dx, y + j + dy);
+                        int opacity = (p >> 8) - (q >> 8), light = (p & 255) - (q & 255);
+                        cost += opacity * opacity / 2 + light * light;
+                    }
+                if (cost < best) { best = cost; bestX = dx; bestY = dy; }
+            }
+
+            private static int[] Features(byte[] pixels)
+            {
+                var values = new int[Width * Height];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    int offset = i * 4;
+                    values[i] = (pixels[offset + 3] << 8) | ((pixels[offset] + 2 * pixels[offset + 1] + pixels[offset + 2]) >> 2);
+                }
+                return values;
+            }
+
+            private static int Value(int[] values, int x, int y)
+            {
+                return (uint)x < Width && (uint)y < Height ? values[y * Width + x] : 0;
+            }
+
+            public Vector At(double x, double y)
+            {
+                double column = Math.Max(0, Math.Min(Columns - 1.001, x / Gap));
+                double row = Math.Max(0, Math.Min(Rows - 1.001, y / Gap));
+                int i = (int)column, j = (int)row;
+                double u = column - i, v = row - j;
+                int index = j * Columns + i;
+                return (field[index] * (1 - u) + field[index + 1] * u) * (1 - v) +
+                    (field[index + Columns] * (1 - u) + field[index + Columns + 1] * u) * v;
+            }
+        }
+    }
+}

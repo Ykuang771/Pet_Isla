@@ -1,0 +1,1367 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace IslaDesktop
+{
+    internal enum Activity { Idle, Drag, SettleSeat, Sit, Jump, Approach, Climb, Dance, Pat, Food }
+
+    internal sealed class IslaWindow : Window
+    {
+        private const string PetName = "艾拉桌宠";
+        private readonly MotionFrames motion;
+        private Pose SeatPose { get { return previewSeatPose ?? restPose; } }
+        private Rect seatedBounds { get { return motion.RestingBounds(SeatPose); } }
+        private readonly DesktopSurfaces surfaces = new DesktopSurfaces();
+        private readonly Planner planner;
+        private readonly Image character = new Image { Stretch = Stretch.Fill, SnapsToDevicePixels = true };
+        private readonly IdleStage idleStage = new IdleStage();
+        private readonly Canvas canvas = new Canvas { ClipToBounds = true };
+        private readonly ToolTip caption = new ToolTip { Placement = PlacementMode.Top };
+        private readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+        private readonly Forms.NotifyIcon tray;
+        private readonly Forms.ToolStripMenuItem focusStatus, foregroundStatus, visibility, sound, pin, sizeMenu;
+        private readonly DispatcherTimer scheduler = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly VoiceClips voice = new VoiceClips();
+        private readonly SeatedRest seatedRest = new SeatedRest();
+        private ActivityInput activityInput;
+        private IntPtr windowHandle;
+        private PlannerWindow plans;
+        private Activity activity;
+        private double since, nextPerchCheck, captionUntil, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength;
+        private const double WalkSpeed = 62;
+        private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
+        private Rect dragArea;
+        private bool captured, isDrag, facingLeft, rendering;
+        private TimeSpan? lastRendering;
+        private IntPtr perch;
+        private double perchOffset;
+        private JumpArc jump, climbFall;
+        private ScreenSurface jumpTarget;
+        private Point jumpLanding, jumpOrigin;
+        private Pose jumpStartPose = Pose.Idle, sitStartPose = Pose.Sit;
+        private Pose restPose = Pose.Sit;
+        private Pose? previewSeatPose;
+        private Pose drawnPose = Pose.Idle, reactionStart = Pose.Idle;
+        private Point approachStart, climbStart;
+        private double approachDuration, climbTop;
+        private bool servingTea, taskbarPerch;
+        private IdlePerformance? previewPerformance;
+        private readonly bool interactive;
+        private double displayScale;
+        private Rect fittedArea = Rect.Empty;
+
+        private double SizeScale { get { return planner.Data.SizePercent / 100.0; } }
+
+        public IslaWindow(MotionFrames motion, Planner planner, bool interactive)
+        {
+            this.motion = motion;
+            this.planner = planner;
+            Pose savedRest;
+            if (Enum.TryParse(planner.Data.RestPose, out savedRest) && Array.IndexOf(MotionFrames.Rest, savedRest) >= 0)
+                restPose = savedRest;
+            this.interactive = interactive;
+            Title = PetName;
+            ApplySize(SizeScale);
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            Topmost = planner.Data.AlwaysOnTop;
+            Content = canvas;
+            canvas.Children.Add(idleStage);
+            canvas.Children.Add(character);
+            caption.PlacementTarget = character;
+            RenderOptions.SetBitmapScalingMode(character, BitmapScalingMode.HighQuality);
+            PreviewMouseLeftButtonDown += PointerDown;
+            PreviewMouseMove += delegate { if (captured) UpdatePointer(); };
+            PreviewMouseLeftButtonUp += PointerUp;
+            LostMouseCapture += delegate
+            {
+                if (!captured || Mouse.Captured == this) return;
+                if (Mouse.LeftButton == MouseButtonState.Released)
+                {
+                    UpdatePointer();
+                    EndPointer(isDrag);
+                }
+                else EndPointer(false);
+            };
+            character.MouseRightButtonUp += delegate { menu.Show(Forms.Cursor.Position); };
+
+            focusStatus = Add(menu.Items, "专注计时", null);
+            focusStatus.Enabled = false;
+            foregroundStatus = Add(menu.Items, "前台窗口", null);
+            foregroundStatus.Enabled = false;
+            Add(menu.Items, "闹钟、专注与待办", ShowPlanner);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            Add(menu.Items, "坐到最近的窗口顶边", SitNearby);
+            Add(menu.Items, "跳到另一扇窗口", JumpWindow);
+            Add(menu.Items, "攀墙", ClimbWall);
+            Add(menu.Items, "跳舞", delegate { StartReaction(Activity.Dance); });
+            Add(menu.Items, "摸摸头", Pat);
+            var food = Add(menu.Items, "投喂", null);
+            Add(food.DropDownItems, "热茶", delegate { Feed(true, "谢谢。茶的温度刚刚好。"); });
+            Add(food.DropDownItems, "饼干", delegate { Feed(false, "谢谢。饼干很好吃。"); });
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            sound = Add(menu.Items, "播放本地录音", ToggleVoice);
+            Add(menu.Items, "打开语音素材目录", OpenVoiceFolder);
+            var performances = Add(menu.Items, "待机演出", null);
+            Add(performances.DropDownItems, "浮空茶室", delegate { PreviewPerformance(IdlePerformance.Tea); });
+            Add(performances.DropDownItems, "纸翼捎信", delegate { PreviewPerformance(IdlePerformance.Letter); });
+            var rests = Add(menu.Items, "休息姿势", null);
+            var restLabels = new[] { "斜坐", "正坐 · 双马尾", "侧坐", "侧躺" };
+            for (int i = 0; i < MotionFrames.Rest.Length; i++)
+            {
+                Pose pose = MotionFrames.Rest[i];
+                Add(rests.DropDownItems, restLabels[i], delegate { SelectRest(pose); }).Tag = pose;
+            }
+            Add(menu.Items, "预览坐躺动画", PreviewSeatedRest);
+            sizeMenu = Add(menu.Items, "角色大小", null);
+            foreach (int percent in Planner.SizePresets)
+            {
+                int size = percent;
+                var option = Add(sizeMenu.DropDownItems, size + "%", delegate { SetSize(size); });
+                option.Tag = size;
+            }
+            pin = Add(menu.Items, "总在最上层", delegate
+            {
+                planner.Data.AlwaysOnTop = !planner.Data.AlwaysOnTop;
+                UpdateTopmost();
+                planner.Save();
+            });
+            visibility = Add(menu.Items, "隐藏艾拉", ToggleVisibility);
+            Add(menu.Items, "回到主屏右下角", GoHome);
+            Add(menu.Items, "退出", Close);
+            menu.Opening += delegate
+            {
+                focusStatus.Text = planner.FocusText(DateTime.UtcNow);
+                var foreground = surfaces.ForegroundTitle();
+                foregroundStatus.Text = foreground.Length == 0 ? "前台窗口：未识别" : "前台窗口：" + foreground;
+                sound.Checked = planner.Data.Voice;
+                pin.Checked = planner.Data.AlwaysOnTop;
+                visibility.Text = IsVisible ? "隐藏艾拉" : "显示艾拉";
+                foreach (Forms.ToolStripMenuItem option in sizeMenu.DropDownItems) option.Checked = (int)option.Tag == planner.Data.SizePercent;
+                foreach (Forms.ToolStripMenuItem option in rests.DropDownItems) option.Checked = (Pose)option.Tag == restPose;
+            };
+            tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName, ContextMenuStrip = menu };
+            tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ToggleVisibility(); };
+            tray.BalloonTipClicked += delegate { ShowPlanner(); };
+            planner.Alert += Alarm;
+            SourceInitialized += delegate
+            {
+                windowHandle = new WindowInteropHelper(this).Handle;
+                if (interactive)
+                    activityInput = new ActivityInput(HwndSource.FromHwnd(windowHandle), RecordInput);
+            };
+            Loaded += delegate
+            {
+                var source = PresentationSource.FromVisual(this);
+                if (source != null)
+                {
+                    var matrix = source.CompositionTarget.TransformToDevice;
+                    surfaces.ScaleX = matrix.M11;
+                    surfaces.ScaleY = matrix.M22;
+                }
+                if (planner.Data.X.HasValue && planner.Data.Y.HasValue && Forms.Screen.AllScreens.Any(screen =>
+                    screen.WorkingArea.Contains((int)(planner.Data.X.Value * surfaces.ScaleX), (int)(planner.Data.Y.Value * surfaces.ScaleY) - 1)))
+                    Place(Clamp(new Point(planner.Data.X.Value, planner.Data.Y.Value)));
+                else Place(DefaultPosition());
+                SetRendering(interactive && IsVisible);
+            };
+            IsVisibleChanged += delegate
+            {
+                SetRendering(IsVisible && interactive);
+                if (IsVisible)
+                {
+                    RecordInput();
+                    nextPerchCheck = 0;
+                }
+                else caption.IsOpen = false;
+            };
+            scheduler.Tick += delegate
+            {
+                surfaces.ObserveForeground();
+                fittedArea = Rect.Empty;
+                planner.Tick(DateTime.UtcNow);
+                if (plans != null) plans.UpdateClock();
+            };
+            Closed += delegate
+            {
+                SetRendering(false); scheduler.Stop();
+                if (activityInput != null) activityInput.Dispose();
+                planner.Alert -= Alarm;
+                if (plans != null) plans.Close();
+                voice.Dispose();
+                tray.Dispose(); menu.Dispose();
+            };
+            Place(DefaultPosition());
+            Draw(Pose.Idle, 0, 0);
+            if (interactive) { tray.Visible = true; scheduler.Start(); }
+        }
+
+        private void SetRendering(bool enabled)
+        {
+            if (enabled == rendering) return;
+            rendering = enabled;
+            lastRendering = null;
+            if (enabled) CompositionTarget.Rendering += RenderFrame;
+            else CompositionTarget.Rendering -= RenderFrame;
+        }
+
+        private void RenderFrame(object sender, EventArgs e)
+        {
+            var timestamp = ((RenderingEventArgs)e).RenderingTime;
+            if (lastRendering == timestamp) return;
+            lastRendering = timestamp;
+            if (captured)
+            {
+                UpdatePointer();
+                if (isDrag) AdvanceDrag(clock.Elapsed.TotalSeconds);
+            }
+            Tick();
+        }
+
+        private void ApplySize(double scale)
+        {
+            displayScale = scale;
+            Width = character.Width = MotionFrames.Width * scale;
+            Height = character.Height = MotionFrames.Height * scale;
+            idleStage.Width = Width;
+            idleStage.Height = Height;
+        }
+
+        private void SetSize(int percent)
+        {
+            planner.Data.SizePercent = percent;
+            ApplySize(SizeScale);
+            Place(activity == Activity.Sit ? root : Clamp(root));
+            SavePosition();
+            nextPerchCheck = 0;
+        }
+
+        private static Forms.ToolStripMenuItem Add(Forms.ToolStripItemCollection target, string text, Action action)
+        {
+            var item = new Forms.ToolStripMenuItem(text);
+            if (action != null) item.Click += delegate { action(); };
+            target.Add(item);
+            return item;
+        }
+
+        private Point DefaultPosition()
+        {
+            var area = SystemParameters.WorkArea;
+            return new Point(area.Right - 105, area.Bottom - 16);
+        }
+
+        private void GoHome() { Place(DefaultPosition()); StartReaction(Activity.Idle); SavePosition(); }
+
+        private void SavePosition()
+        {
+            planner.Data.X = root.X; planner.Data.Y = root.Y;
+            planner.Save();
+        }
+
+        private void Place(Point point)
+        {
+            root = point;
+            var left = point.X - MotionFrames.AnchorX * displayScale;
+            var top = point.Y - MotionFrames.AnchorY * displayScale;
+            left = Math.Round(left * surfaces.ScaleX) / surfaces.ScaleX;
+            top = Math.Round(top * surfaces.ScaleY) / surfaces.ScaleY;
+            if (Left != left) Left = left;
+            if (Top != top) Top = top;
+        }
+
+        private Point Clamp(Point point)
+        {
+            return Clamp(point, surfaces.WorkingArea(point));
+        }
+
+        private Point Clamp(Point point, Rect area)
+        {
+            return new Point(Limit(point.X, area.Left + 52 * SizeScale, area.Right - 52 * SizeScale),
+                Limit(point.Y, area.Top + 160 * SizeScale, area.Bottom - 6));
+        }
+
+        private static double Limit(double value, double min, double max) { return Math.Max(min, Math.Min(value, Math.Max(min, max))); }
+
+        private Point CursorPoint()
+        {
+            var cursor = Forms.Cursor.Position;
+            return new Point(cursor.X / surfaces.ScaleX, cursor.Y / surfaces.ScaleY);
+        }
+
+        private void PointerDown(object sender, MouseButtonEventArgs e)
+        {
+            caption.IsOpen = false;
+            if (idleStage.Visibility == Visibility.Visible) StartReaction(Activity.Idle);
+            if (!Mouse.Capture(this, CaptureMode.Element)) return;
+            BeginDrag(CursorPoint());
+            e.Handled = true;
+        }
+
+        private void BeginDrag(Point point)
+        {
+            captured = true;
+            isDrag = false;
+            lastCursor = press = point;
+            dragTarget = pressRoot = root;
+            lastDragFrame = clock.Elapsed.TotalSeconds;
+            dragArea = surfaces.WorkingArea(point);
+        }
+
+        private void UpdatePointer()
+        {
+            if (captured) MoveDrag(CursorPoint());
+        }
+
+        private void MoveDrag(Point cursor)
+        {
+            if (cursor == lastCursor) return;
+            var change = cursor - press;
+            if (!isDrag && change.Length < 4) return;
+            if (!isDrag)
+            {
+                isDrag = true;
+                walkDistance = 0;
+                lastTravel = clock.Elapsed.TotalSeconds - .016;
+                StartReaction(Activity.Drag);
+            }
+            var delta = cursor - lastCursor;
+            if (Math.Abs(delta.X) >= 1) facingLeft = delta.X < 0;
+            if (!dragArea.Contains(cursor)) dragArea = surfaces.WorkingArea(cursor);
+            dragTarget = Clamp(pressRoot + change, dragArea);
+            lastCursor = cursor;
+        }
+
+        private void AdvanceDrag(double now, bool snap = false)
+        {
+            double elapsed = Limit(now - lastDragFrame, 0, .04);
+            lastDragFrame = now;
+            var delta = dragTarget - root;
+            var placed = snap || delta.Length < .65 ? dragTarget :
+                root + delta * (1 - Math.Exp(-elapsed / .014));
+            double distance = (placed - root).Length;
+            if (distance > 0)
+            {
+                if (now - lastTravel > .16)
+                {
+                    since = now;
+                    walkDistance = 0;
+                    reactionStart = drawnPose;
+                }
+                walkDistance += Math.Min(distance / SizeScale, elapsed * WalkSpeed);
+                lastTravel = now;
+                Place(placed);
+            }
+        }
+
+        private void PointerUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!captured) return;
+            UpdatePointer();
+            bool head = e.GetPosition(character).Y < 70 * displayScale;
+            EndPointer(true, head);
+            Mouse.Capture(null);
+            e.Handled = true;
+        }
+
+        internal void VerifyDrag()
+        {
+            var area = surfaces.WorkingArea(DefaultPosition());
+            var start = new Point(area.Right - 108, area.Bottom - 12);
+            Place(start);
+            BeginDrag(start);
+            var target = start + new Vector(-155, -96);
+            MoveDrag(target);
+            AdvanceDrag(clock.Elapsed.TotalSeconds, true);
+            if (!isDrag || activity != Activity.Drag || !facingLeft || root != target ||
+                Math.Abs(Left - (target.X - MotionFrames.AnchorX * SizeScale)) > 1 ||
+                Math.Abs(Top - (target.Y - MotionFrames.AnchorY * SizeScale)) > 1)
+                throw new InvalidDataException("Drag out of the bottom-right corner");
+            DrawWalk(.22, .15, 0);
+            if (character.Source != motion.WalkingAt(.22, 1) ||
+                ((ScaleTransform)character.RenderTransform).ScaleX != -1)
+                throw new InvalidDataException("Left walk did not use the articulated drawing");
+            var reversed = target + new Vector(61, 18);
+            MoveDrag(reversed);
+            AdvanceDrag(clock.Elapsed.TotalSeconds, true);
+            if (facingLeft || root != reversed) throw new InvalidDataException("Drag reversal");
+            DrawWalk(.22, .15, 0);
+            if (character.Source != motion.WalkingAt(.22, 1) ||
+                ((ScaleTransform)character.RenderTransform).ScaleX != 1)
+                throw new InvalidDataException("Right walk did not use the articulated drawing");
+            captured = false;
+        }
+
+        internal void VerifyJumpSize()
+        {
+            var screen = surfaces.ScreenBounds().First();
+            var seat = SillGeometry.SeatFootprint(seatedBounds, SizeScale, false);
+            var landing = new Point(screen.Left + screen.Width / 2, screen.Top - seat.Top + 1);
+            var origin = landing + new Vector(-140, 210);
+            ApplySize(SizeScale * .8);
+            Place(origin);
+            BeginJump(new ScreenSurface(new IntPtr(1), new Rect(landing.X - 125, landing.Y, 250, 200)), landing);
+            Place(new Point(jump.At(jump.ApexTime).X, screen.Top + 1));
+            Draw(Pose.Air, 0, 0);
+            var air = MotionFrames.VisibleBounds(motion.At(Pose.Air, Pose.Air, 1));
+            if (root.Y + (air.Top - MotionFrames.AnchorY) * SizeScale >= screen.Top ||
+                displayScale != SizeScale || Math.Abs(Width - MotionFrames.Width * SizeScale) > 1 ||
+                Math.Abs(Height - MotionFrames.Height * SizeScale) > 1)
+                throw new InvalidDataException("Off-screen flight must retain the selected size: " +
+                    root + ", air top " + air.Top + ", screen top " + screen.Top + ", scale " + displayScale + ", " + Width + "x" + Height);
+            LandOn(jumpTarget, landing.X);
+            Draw(restPose, 0, 0);
+            if (root != landing || displayScale != SizeScale ||
+                Math.Abs(Width - MotionFrames.Width * SizeScale) > 1 || Math.Abs(Height - MotionFrames.Height * SizeScale) > 1)
+                throw new InvalidDataException("Full-size landing at the screen edge");
+        }
+
+        private void EndPointer(bool click, bool head = false)
+        {
+            if (!captured) return;
+            captured = false;
+            if (isDrag)
+            {
+                isDrag = false;
+                if (!click || !SettleDrop(surfaces.Snapshot(), surfaces.ScreenBounds().ToArray()))
+                {
+                    double now = clock.Elapsed.TotalSeconds;
+                    double strength = WalkStrength(now - since, now - lastTravel);
+                    Place(dragTarget);
+                    StartReaction(Activity.Idle);
+                    walkRecoveryStrength = strength;
+                    SavePosition();
+                }
+            }
+            else if (click)
+            {
+                RecordInput();
+                if (head && activity == Activity.Sit) Say("嗯……谢谢。", "pat");
+                else if (head) Pat();
+                else Say("我在这里。", "touch");
+            }
+        }
+
+        private bool SettleDrop(SurfaceStack stack, Rect[] screens)
+        {
+            var intended = pressRoot + (lastCursor - press);
+            var seat = SillGeometry.SeatFootprint(seatedBounds, SizeScale, facingLeft);
+            var target = SillGeometry.NearestDrop(stack, intended, lastCursor, seat, screens);
+            if (target == null) return false;
+            BeginSeat(target.Item1, target.Item2);
+            return true;
+        }
+
+        internal void VerifyDropAndPerformance()
+        {
+            var screen = surfaces.ScreenBounds().First();
+            double x = screen.Left + screen.Width / 2;
+            double y = screen.Top + 250;
+            var window = new ScreenSurface(new IntPtr(51), new Rect(x - 135, y, 270, 170));
+            Place(new Point(x - 85, y + 60));
+            BeginDrag(root - new Vector(0, 105));
+            MoveDrag(new Point(x, y));
+            if (!SettleDrop(new SurfaceStack(new[] { window }), new[] { screen }) ||
+                activity != Activity.SettleSeat || seatTarget != new Point(x, y))
+                throw new InvalidDataException("Window drop with a head grab");
+            since = clock.Elapsed.TotalSeconds - .10;
+            Tick();
+            if (root.X <= seatOrigin.X || root.X >= seatTarget.X || activity != Activity.SettleSeat)
+                throw new InvalidDataException("Drag drop must animate to the window edge");
+            captured = isDrag = false;
+            var bar = new ScreenSurface(new IntPtr(52), new Rect(screen.Left, screen.Bottom - 48, screen.Width, 48), true, true);
+            Place(new Point(x - 85, screen.Bottom - 165));
+            BeginDrag(root - new Vector(0, 105));
+            MoveDrag(new Point(x, screen.Bottom - 2));
+            if (!SettleDrop(new SurfaceStack(new[] { bar }), new[] { screen }) ||
+                activity != Activity.SettleSeat || perch != bar.Handle ||
+                seatTarget.Y != bar.Frame.Top)
+                throw new InvalidDataException("Taskbar drop at the bottom of the pixel area");
+            captured = isDrag = false;
+
+            foreach (var pose in MotionFrames.Rest)
+            {
+                restPose = pose;
+                LandOn(bar, x);
+                perch = IntPtr.Zero;
+                Tick();
+                var expected = motion.At(pose, pose, 0);
+                if (root.Y != bar.Frame.Top || character.Source != expected)
+                    throw new InvalidDataException("Perch starts with the chosen resting drawing");
+                since -= .30;
+                Tick();
+                if (root.Y != bar.Frame.Top || character.Source != expected)
+                    throw new InvalidDataException("Perch must not play a second landing after arrival");
+            }
+            restPose = Pose.Sit;
+
+            foreach (IdlePerformance scene in Enum.GetValues(typeof(IdlePerformance)))
+            {
+                PreviewPerformance(scene);
+                DrawStandingIdle(3);
+                if (idleStage.Visibility != Visibility.Visible || Canvas.GetTop(character) >= 0)
+                    throw new InvalidDataException("Idle scene does not rise");
+                DrawStandingIdle(10);
+                DrawStandingIdle(.25);
+                if (idleStage.Visibility != Visibility.Collapsed || Canvas.GetTop(character) != 0)
+                    throw new InvalidDataException("Idle scene does not clear and land");
+            }
+        }
+
+        private void StartReaction(Activity next)
+        {
+            reactionStart = drawnPose;
+            activity = next;
+            walkRecoveryStrength = 0;
+            idleStage.Clear();
+            previewPerformance = null;
+            since = clock.Elapsed.TotalSeconds;
+            if (next == Activity.Sit) seatedRest.Reset(since);
+            else
+            {
+                perch = IntPtr.Zero;
+                previewSeatPose = null;
+                SetTaskbarPerch(false);
+            }
+        }
+
+        private void RecordInput(bool mouse = false)
+        {
+            seatedRest.Input(clock.Elapsed.TotalSeconds);
+            if (mouse && taskbarPerch) nextPerchCheck = 0;
+        }
+
+        private void UpdateTopmost() { Topmost = planner.Data.AlwaysOnTop || taskbarPerch; }
+
+        private void SetTaskbarPerch(bool value)
+        {
+            if (taskbarPerch != value)
+            {
+                taskbarPerch = value;
+                UpdateTopmost();
+            }
+            if (value) DesktopSurfaces.KeepAboveTaskbar(windowHandle, perch);
+        }
+
+        private double? ExposedSill(SurfaceStack stack, ScreenSurface surface, double x, IEnumerable<Rect> screens,
+            bool left, double minX = double.NegativeInfinity, double maxX = double.PositiveInfinity)
+        {
+            var seat = SillGeometry.SeatFootprint(seatedBounds, SizeScale, left);
+            return stack.NearestExposed(surface, x, seat, screens, minX, maxX);
+        }
+
+        private double? JumpSill(SurfaceStack stack, ScreenSurface surface, double x, IEnumerable<Rect> screens)
+        {
+            var left = ExposedSill(stack, surface, x, screens, true, maxX: root.X - .001);
+            var right = ExposedSill(stack, surface, x, screens, false, minX: root.X);
+            if (!right.HasValue || (left.HasValue && Math.Abs(left.Value - x) < Math.Abs(right.Value - x)))
+                return left;
+            return right;
+        }
+
+        private bool ExactSill(SurfaceStack stack, ScreenSurface surface, double x)
+        {
+            var exposed = ExposedSill(stack, surface, x, surfaces.ScreenBounds(), facingLeft);
+            return exposed.HasValue && exposed.Value == x;
+        }
+
+        private Tuple<ScreenSurface, Point> NearbySill(IntPtr skip, out string failure)
+        {
+            var stack = surfaces.Snapshot();
+            var screens = surfaces.ScreenBounds().ToArray();
+            var windows = stack.Windows.Where(surface => surface.Handle != skip && surface.CanLand && !surface.IsTaskbar).ToList();
+            var exposed = windows
+                .Select(surface =>
+                {
+                    double? x = JumpSill(stack, surface, root.X, screens);
+                    if (x.HasValue && Math.Abs(x.Value - root.X) < 35 && Math.Abs(surface.Frame.Top - root.Y) < 35)
+                        x = JumpSill(stack, surface, root.X + (facingLeft ? -65 : 65), screens) ?? x;
+                    return x.HasValue ? Tuple.Create(surface, new Point(x.Value, surface.Frame.Top)) : null;
+                }).Where(target => target != null).ToList();
+            failure = windows.Count > 0 ? "窗沿被挡住，或艾拉坐下后会超出屏幕。" : "当前没有可落座的应用窗口。";
+            return exposed.OrderBy(target => (target.Item2 - root).Length).FirstOrDefault();
+        }
+
+        private void SitNearby()
+        {
+            string failure;
+            var target = NearbySill(perch, out failure);
+            if (target == null) { Caption(failure); return; }
+            BeginJump(target.Item1, target.Item2);
+        }
+
+        private void JumpWindow()
+        {
+            string failure;
+            var target = NearbySill(perch, out failure);
+            if (target == null) { Caption(failure); return; }
+            BeginJump(target.Item1, target.Item2);
+        }
+
+        private void BeginJump(ScreenSurface surface, Point target)
+        {
+            facingLeft = target.X < root.X;
+            jumpOrigin = root;
+            jumpLanding = target;
+            jumpTarget = surface;
+            jump = SillGeometry.WindowJump(root, target, SizeScale);
+            jumpStartPose = activity == Activity.Sit ? drawnPose : Pose.Idle;
+            nextPerchCheck = 0;
+            StartReaction(Activity.Jump);
+        }
+
+        private void LandOn(ScreenSurface surface, double x)
+        {
+            perch = surface.Handle;
+            SetTaskbarPerch(surface.IsTaskbar);
+            perchOffset = x - surface.Frame.Left;
+            Place(new Point(surface.Frame.Left + perchOffset, surface.SeatY));
+            nextPerchCheck = 0;
+            StartReaction(Activity.Sit);
+        }
+
+        private void SelectRest(Pose pose)
+        {
+            previewSeatPose = null;
+            restPose = pose;
+            planner.Data.RestPose = pose.ToString();
+            if (activity == Activity.SettleSeat)
+            {
+                // Finish the current approach once, with the newly selected drawing.
+                planner.Save();
+                return;
+            }
+            if (perch != IntPtr.Zero && activity == Activity.Sit)
+            {
+                seatedRest.Reset(clock.Elapsed.TotalSeconds);
+                nextPerchCheck = 0;
+                CheckPerch(clock.Elapsed.TotalSeconds);
+            }
+            if (perch == IntPtr.Zero)
+            {
+                PlaceLooseSeat();
+                StartReaction(Activity.Sit);
+            }
+            Draw(restPose, 0, 0);
+            SavePosition();
+        }
+
+        private void PlaceLooseSeat()
+        {
+            var screen = surfaces.ScreenBounds().OrderBy(area =>
+                (root - new Point(Limit(root.X, area.Left, area.Right), Limit(root.Y, area.Top, area.Bottom))).LengthSquared).First();
+            var bounds = SillGeometry.SeatFootprint(seatedBounds, SizeScale, facingLeft);
+            Place(new Point(Limit(root.X, screen.Left - bounds.Left, screen.Right - bounds.Right),
+                Limit(root.Y, screen.Top - bounds.Top, screen.Bottom - bounds.Bottom)));
+        }
+
+        private void PreviewSeatedRest()
+        {
+            if (!IsVisible) Show();
+            bool fromManualLie = activity == Activity.Sit && SeatPose == Pose.Lie;
+            if (activity == Activity.SettleSeat) Place(seatTarget);
+            if (activity != Activity.Sit) StartReaction(Activity.Sit);
+            if (SeatPose == Pose.Lie) previewSeatPose = Pose.SitFront;
+            nextPerchCheck = 0;
+            double now = clock.Elapsed.TotalSeconds;
+            CheckPerch(now);
+            if (activity != Activity.Sit)
+            {
+                StartReaction(Activity.Sit);
+                if (restPose == Pose.Lie) previewSeatPose = Pose.SitFront;
+            }
+            if (perch == IntPtr.Zero) PlaceLooseSeat();
+            seatedRest.Preview(now, fromManualLie);
+        }
+
+        private void BeginSeat(ScreenSurface surface, Point target)
+        {
+            seatOrigin = root;
+            seatTarget = target;
+            sitStartPose = drawnPose;
+            StartReaction(Activity.SettleSeat);
+            perch = surface.Handle;
+            SetTaskbarPerch(surface.IsTaskbar);
+            perchOffset = target.X - surface.Frame.Left;
+        }
+
+        private void CheckPerch(double time)
+        {
+            if (perch == IntPtr.Zero || time < nextPerchCheck) return;
+            nextPerchCheck = time + .09;
+            var stack = surfaces.Snapshot();
+            var surface = stack.Find(perch);
+            var screens = surfaces.ScreenBounds().ToArray();
+            if (surface != null && surface.IsTaskbar)
+                surface = SillGeometry.BottomTaskbarSeat(surface, screens);
+            if (surface == null) { Place(Clamp(root)); StartReaction(Activity.Idle); return; }
+            var x = ExposedSill(stack, surface, surface.Frame.Left + perchOffset, screens, facingLeft);
+            if (!x.HasValue) { Place(Clamp(root)); StartReaction(Activity.Idle); return; }
+            SetTaskbarPerch(surface.IsTaskbar);
+            perchOffset = x.Value - surface.Frame.Left;
+            Place(new Point(x.Value, surface.SeatY));
+        }
+
+        private void ClimbWall()
+        {
+            var area = surfaces.WorkingArea(root);
+            double left = area.Left + 2, right = area.Right - 2;
+            var wallFrom = new List<Point> { new Point(left, area.Top + 158), new Point(right, area.Top + 158) };
+            foreach (var surface in surfaces.Snapshot().Windows.Where(window => window.CanLand && !window.IsTaskbar))
+            {
+                if (root.Y + 14 < surface.Frame.Top + 240 || root.Y > surface.Frame.Bottom + 6) continue;
+                if (surface.Frame.Left > left + 80) wallFrom.Add(new Point(surface.Frame.Left, Math.Max(area.Top + 158, surface.Frame.Top + 125)));
+                if (surface.Frame.Right < right - 80) wallFrom.Add(new Point(surface.Frame.Right, Math.Max(area.Top + 158, surface.Frame.Top + 125)));
+            }
+            var wall = wallFrom.Where(p => root.Y - p.Y >= 56 && p.X >= left && p.X <= right)
+                .OrderBy(p => Math.Abs(p.X - root.X)).FirstOrDefault();
+            if (wall == new Point()) { Caption("这里没有足够高的可攀爬边缘。"); return; }
+            bool wallOnLeft = wall.X < root.X;
+            var start = Clamp(new Point(root.X, root.Y));
+            climbStart = new Point(wall.X, start.Y);
+            climbTop = Math.Max(wall.Y, start.Y - 145);
+            approachStart = start;
+            approachDuration = Math.Abs(climbStart.X - start.X) / (WalkSpeed * SizeScale);
+            climbFall = null;
+            facingLeft = wallOnLeft;
+            StartReaction(Activity.Approach);
+        }
+
+        private void Tick()
+        {
+            double time = clock.Elapsed.TotalSeconds, t = time - since;
+            if (caption.IsOpen && time >= captionUntil) caption.IsOpen = false;
+            switch (activity)
+            {
+                case Activity.Drag:
+                    DrawWalk(walkDistance / WalkCycle.CycleDistance, t, time - lastTravel);
+                    break;
+                case Activity.SettleSeat:
+                    if (taskbarPerch) DesktopSurfaces.KeepAboveTaskbar(windowHandle, perch);
+                    double settle = Smooth(t / .24);
+                    Place(seatOrigin + (seatTarget - seatOrigin) * settle);
+                    if (Array.IndexOf(MotionFrames.Walk, sitStartPose) < 0)
+                        Draw(sitStartPose, restPose, settle, 0, 0);
+                    else if (t < .07)
+                        Draw(sitStartPose, Pose.Land, Smooth(t / .07), 0, 0);
+                    else
+                        Draw(Pose.Land, restPose, Smooth((t - .07) / .17), 0, 0);
+                    if (t >= .24)
+                    {
+                        nextPerchCheck = 0;
+                        StartReaction(Activity.Sit);
+                        CheckPerch(time);
+                        SavePosition();
+                    }
+                    break;
+                case Activity.Sit:
+                    CheckPerch(time);
+                    if (activity == Activity.Sit)
+                    {
+                        var pose = SeatPose;
+                        seatedRest.Advance(time, activityInput != null && activityInput.Registered && pose != Pose.Lie);
+                        Draw(pose, Pose.Lie, seatedRest.Recline, 0, 0,
+                            motion.RestingAt(pose, seatedRest.Recline, seatedRest.Gesture));
+                    }
+                    break;
+                case Activity.Jump:
+                    TickJump(t);
+                    break;
+                case Activity.Approach:
+                    if (t >= approachDuration) { Place(climbStart); StartReaction(Activity.Climb); break; }
+                    Place(new Point(approachStart.X + (climbStart.X - approachStart.X) * t / approachDuration, approachStart.Y));
+                    DrawWalk(t * WalkSpeed / WalkCycle.CycleDistance, t, 0);
+                    break;
+                case Activity.Climb:
+                    TickClimb(t);
+                    break;
+                case Activity.Dance:
+                    if (t >= 3.6) { StartReaction(Activity.Idle); break; }
+                    if (t < .22) Draw(reactionStart, Pose.Dance, Smooth(t / .22), 0, 0);
+                    else Draw(Pose.Dance, Pose.DanceFar, .5 - .5 * Math.Cos((t - .22) * Math.PI / .45),
+                        Math.Sin(t * Math.PI / .45) * 4, -2 * Math.Abs(Math.Sin(t * Math.PI / .45)));
+                    break;
+                case Activity.Pat:
+                case Activity.Food:
+                    if (t >= 2.4) StartReaction(Activity.Idle);
+                    else if (activity == Activity.Pat) Draw(reactionStart, Pose.Pat, Smooth(t / .24), 0, 0);
+                    else if (!servingTea) Draw(reactionStart, Pose.Biscuit, Smooth(t / .24), 0, 0);
+                    else if (t < .30) Draw(reactionStart, Pose.Tea, Smooth(t / .30), 0, 0);
+                    else if (t < 1.65) Draw(Pose.Tea, Pose.Sip, Smooth((t - .30) / .28), 0, 0);
+                    else Draw(Pose.Sip, Pose.Tea, Smooth((t - 1.65) / .28), 0, 0);
+                    break;
+                default:
+                    DrawStandingIdle(t);
+                    break;
+            }
+        }
+
+        private void DrawWalk(double cycles, double time, double stoppedFor)
+        {
+            if (stoppedFor >= .16)
+                Draw(Pose.Idle, 0, 0);
+            else
+            {
+                double strength = WalkStrength(time, stoppedFor);
+                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(cycles, strength));
+            }
+        }
+
+        private static double WalkStrength(double time, double stoppedFor)
+        {
+            return Smooth(time / .11) * (1 - Smooth((stoppedFor - .04) / .12));
+        }
+
+        private void DrawStandingIdle(double time)
+        {
+            if (walkRecoveryStrength > 0 && time < .14)
+            {
+                var walk = motion.WalkingAt(walkDistance / WalkCycle.CycleDistance,
+                    walkRecoveryStrength * (1 - Smooth(time / .14)));
+                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, walk);
+                return;
+            }
+            if (time < .20)
+            {
+                Draw(Pose.Idle, 0, 0);
+                return;
+            }
+            double cycle = (time - .20) % 34;
+            var scene = previewPerformance ?? ((int)((time - .20) / 34) % 2 == 0 ? IdlePerformance.Tea : IdlePerformance.Letter);
+            double sceneTime = previewPerformance.HasValue ? time - .20 : cycle - 18;
+            if (sceneTime >= 0 && sceneTime < IdleStage.Duration(scene))
+            {
+                DrawPerformance(scene, sceneTime);
+                return;
+            }
+            idleStage.Clear();
+            if (previewPerformance.HasValue)
+            {
+                StartReaction(Activity.Idle);
+                return;
+            }
+            double blink = cycle - (cycle < 6 ? 3.2 : cycle < 14 ? 10.6 : cycle < 18 ? 16.9 : 30.4);
+            if (blink >= 0 && blink < .18)
+                Draw(Pose.Idle, Pose.IdleBlink, Gesture(blink, .065, .025, .09), 0, 0);
+            else
+                Draw(Pose.Idle, 0, 0);
+        }
+
+        private void PreviewPerformance(IdlePerformance scene)
+        {
+            if (activity == Activity.Sit || activity == Activity.SettleSeat) Place(Clamp(root));
+            StartReaction(Activity.Idle);
+            previewPerformance = scene;
+        }
+
+        private void DrawPerformance(IdlePerformance scene, double time)
+        {
+            idleStage.Show(scene, time, facingLeft);
+            double lift = Gesture(time, 1.4, IdleStage.Duration(scene) - 3.25, 1.85);
+            double y = -13 * lift + lift * Math.Sin(time * 3.1) * 1.3;
+            double x = Math.Sin(time * 1.45) * 2.5 * lift;
+            if (scene == IdlePerformance.Tea)
+            {
+                if (time < 1.9) Draw(Pose.Idle, Pose.IdleLook, Gesture(time, .55, .30, 1.05), x, y);
+                else if (time < 3.15) Draw(Pose.Idle, Pose.Tea, Smooth((time - 1.9) / 1.25), x, y);
+                else if (time < 5.65) Draw(Pose.Tea, Pose.Sip, Gesture(time - 3.15, .65, .85, 1.0), x, y);
+                else Draw(Pose.Tea, Pose.Idle, Smooth((time - 5.65) / 1.55), x, y);
+            }
+            else
+            {
+                if (time < 2.25) Draw(Pose.Idle, Pose.IdleLook, Gesture(time, 1.05, .55, .65), x, y);
+                else if (time < 4.65) Draw(Pose.Idle, Pose.Pat, Gesture(time - 2.25, .72, .68, 1), x, y);
+                else Draw(Pose.Idle, Pose.IdleLook, Gesture(time - 4.65, .45, .30, .65), x, y);
+            }
+        }
+
+        private static double Gesture(double time, double start, double hold, double release)
+        {
+            if (time < start) return Smooth(time / start);
+            return 1 - Smooth((time - start - hold) / release);
+        }
+
+        private static double Smooth(double t)
+        {
+            t = Limit(t, 0, 1);
+            return t * t * (3 - 2 * t);
+        }
+
+        private void TickJump(double time)
+        {
+            double preparation = jumpTarget == null ? 0 : .23;
+            const double landing = .17;
+            if (jumpTarget != null && clock.Elapsed.TotalSeconds >= nextPerchCheck)
+            {
+                nextPerchCheck = clock.Elapsed.TotalSeconds + .09;
+                if (FindLanding() == null)
+                {
+                    if (time < preparation) { StartReaction(Activity.Idle); Caption("落点被遮挡了。"); }
+                    else
+                    {
+                        var safe = Clamp(jumpOrigin);
+                        facingLeft = safe.X < root.X;
+                        jump = new JumpArc(root, safe, 8);
+                        jumpTarget = null;
+                        StartReaction(Activity.Jump);
+                    }
+                    return;
+                }
+            }
+            if (time < .13 && preparation > 0) { Draw(jumpStartPose, Pose.Crouch, Smooth(time / .13), 0, 0); return; }
+            if (time < preparation) { Draw(Pose.Crouch, Pose.PushOff, Smooth((time - .13) / .10), 0, 0); return; }
+            double moving = time - preparation;
+            Place(jump.At(moving));
+            if (moving < jump.Duration)
+            {
+                var descending = jump.Duration - jump.ApexTime;
+                var riseEnd = jump.ApexTime * .49;
+                var descendEnd = jump.ApexTime + descending * .71;
+                if (jumpTarget == null) Draw(Pose.Air, Pose.Descend, Smooth(moving / (jump.Duration * .8)), 0, 0);
+                else if (moving < riseEnd) Draw(Pose.PushOff, Pose.Rise, Smooth(moving / riseEnd), 0, 0);
+                else if (moving < jump.ApexTime) Draw(Pose.Rise, Pose.Air, Smooth((moving - riseEnd) / (jump.ApexTime - riseEnd)), 0, 0);
+                else if (moving < descendEnd) Draw(Pose.Air, Pose.Descend, Smooth((moving - jump.ApexTime) / (descendEnd - jump.ApexTime)), 0, 0);
+                else Draw(Pose.Descend, Pose.Land, Smooth((moving - descendEnd) / (jump.Duration - descendEnd)), 0, 0);
+                return;
+            }
+            var target = FindLanding();
+            if (target != null) { LandOn(target, jumpLanding.X); return; }
+            if (moving < jump.Duration + landing) { Draw(Pose.Descend, Pose.Land, Smooth((moving - jump.Duration) / landing), 0, 0); return; }
+            Place(Clamp(root)); StartReaction(Activity.Idle);
+        }
+
+        private ScreenSurface FindLanding()
+        {
+            if (jumpTarget == null) return null;
+            var stack = surfaces.Snapshot();
+            var target = stack.Find(jumpTarget.Handle);
+            return target != null && Math.Abs(target.Frame.Top - jumpLanding.Y) <= 12 &&
+                ExactSill(stack, target, jumpLanding.X) ? target : null;
+        }
+
+        private void TickClimb(double time)
+        {
+            double length = climbStart.Y - climbTop, duration = length / 98.0;
+            if (time < duration)
+            {
+                double steps = time / .32;
+                double phase = steps - Math.Floor(steps);
+                double lift = (Math.Floor(steps) + phase * phase * (3 - 2 * phase)) * .32 * 98;
+                Place(new Point(climbStart.X, climbStart.Y - Math.Min(length, lift)));
+                bool near = ((int)steps % 2) == 0;
+                Draw(near ? Pose.Climb : Pose.ClimbFar, near ? Pose.ClimbFar : Pose.Climb, Smooth(phase), 0, 0);
+                return;
+            }
+            var peak = new Point(climbStart.X, climbTop);
+            if (time < duration + .7) { Place(peak); Draw(Pose.ClimbFar, 0, 0); return; }
+            if (climbFall == null)
+            {
+                var down = Clamp(new Point(climbStart.X + (facingLeft ? 54 : -54), climbStart.Y));
+                climbFall = new JumpArc(peak, down, 14);
+            }
+            double fall = time - duration - .7;
+            Place(climbFall.At(fall));
+            if (fall < climbFall.Duration)
+            {
+                if (fall < climbFall.ApexTime) Draw(Pose.ClimbFar, Pose.Air, Smooth(fall / climbFall.ApexTime), 0, 0);
+                else Draw(Pose.Air, Pose.Descend, Smooth((fall - climbFall.ApexTime) / (climbFall.Duration - climbFall.ApexTime)), 0, 0);
+            }
+            else { StartReaction(Activity.Idle); SavePosition(); }
+        }
+
+        private void Draw(Pose pose, double x, double y)
+        {
+            Draw(pose, pose, 1, x, y);
+        }
+
+        private void Draw(Pose first, Pose next, double progress, double x, double y, DrawingImage alternate = null)
+        {
+            if (!motion.Connects(first, next)) first = Pose.Idle;
+            var frame = alternate ?? motion.At(first, next, progress);
+            if (character.Source != frame) character.Source = frame;
+            if (activity == Activity.Jump || activity == Activity.Sit || activity == Activity.SettleSeat || activity == Activity.Drag)
+            {
+                if (displayScale != SizeScale)
+                {
+                    ApplySize(SizeScale);
+                    Place(root);
+                }
+            }
+            else FitOnScreen(activity == Activity.Idle && idleStage.Visibility != Visibility.Visible
+                ? motion.At(Pose.Idle, Pose.Idle, 0) : frame);
+            drawnPose = progress < .5 ? first : next;
+            var mirror = character.RenderTransform as ScaleTransform;
+            double scale = facingLeft ? -1 : 1;
+            if (mirror == null || mirror.ScaleX != scale)
+            {
+                character.RenderTransformOrigin = new Point(.5, .5);
+                character.RenderTransform = new ScaleTransform(scale, 1);
+            }
+            Canvas.SetLeft(character, x * displayScale);
+            Canvas.SetTop(character, y * displayScale);
+        }
+
+        private void FitOnScreen(DrawingImage frame)
+        {
+            if (!fittedArea.Contains(root)) fittedArea = surfaces.WorkingArea(root);
+            var bounds = MotionFrames.VisibleBounds(frame);
+            double above = Math.Max(1, MotionFrames.AnchorY - bounds.Top);
+            double below = Math.Max(1, bounds.Bottom - MotionFrames.AnchorY);
+            double safeScale = Math.Min((root.Y - fittedArea.Top - 3) / above, (fittedArea.Bottom - root.Y - 3) / below);
+            double effective = Math.Min(SizeScale, Math.Max(.40, safeScale));
+            if (Math.Abs(displayScale - effective) < .008) return;
+            ApplySize(effective);
+            Place(root);
+        }
+
+        private void Pat() { StartReaction(Activity.Pat); Say("嗯……谢谢。", "pat"); }
+        private void Feed(bool tea, string chinese) { servingTea = tea; StartReaction(Activity.Food); Say(chinese, tea ? "tea" : "biscuit"); }
+
+        private void Caption(string text)
+        {
+            if (!IsVisible) return;
+            caption.Content = text;
+            caption.IsOpen = true;
+            captionUntil = clock.Elapsed.TotalSeconds + 3;
+        }
+
+        private void Say(string chinese, string cue)
+        {
+            Caption(chinese);
+            if (interactive && planner.Data.Voice) voice.Play(cue);
+        }
+
+        private void Alarm(string text)
+        {
+            tray.ShowBalloonTip(5500, "艾拉提醒", text, Forms.ToolTipIcon.Info);
+            System.Media.SystemSounds.Asterisk.Play();
+            Say(text, text.Contains("专注结束，休息一下吧。") ? "focus" : "alarm");
+        }
+
+        private void ToggleVoice()
+        {
+            planner.Data.Voice = !planner.Data.Voice;
+            if (!planner.Data.Voice) voice.Stop();
+            planner.Save();
+        }
+
+        private void OpenVoiceFolder()
+        {
+            try { voice.OpenFolder(); }
+            catch (IOException) { Caption("语音目录暂不可用。"); }
+            catch (UnauthorizedAccessException) { Caption("语音目录暂不可用。"); }
+            catch (System.ComponentModel.Win32Exception) { Caption("未能打开语音目录。"); }
+        }
+
+        private void ToggleVisibility()
+        {
+            if (IsVisible) Hide();
+            else Show();
+        }
+
+        private void ShowPlanner()
+        {
+            if (plans != null) { plans.Activate(); return; }
+            plans = new PlannerWindow(planner);
+            plans.Closed += delegate { plans = null; };
+            plans.Show();
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "--self-test") return SelfTest(args[1]);
+            if (args.Length == 2 && args[0] == "--bake-motion")
+            {
+                try { MotionFrames.Bake(args[1]); return 0; }
+                catch (Exception error) { File.WriteAllText(args[1] + ".error.txt", error.ToString()); return 1; }
+            }
+            bool first;
+            using (var mutex = new Mutex(true, @"Local\IslaDesktop-v1", out first))
+            {
+                if (!first) return 0;
+                try
+                {
+                    var settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslaDesktop", "planner.json");
+                    var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                    return app.Run(new IslaWindow(MotionFrames.Load(), new Planner(settings), true));
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(error.Message, "艾拉桌宠无法启动");
+                    return 1;
+                }
+            }
+        }
+
+        private static int SelfTest(string report)
+        {
+            string testRoot = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(report)), "isla-test-" + Guid.NewGuid().ToString("N"));
+            string settings = Path.Combine(testRoot, "planner.json");
+            try
+            {
+                var motion = MotionFrames.Load();
+                int frames = motion.Validate();
+                var intermediate = motion.At(Pose.Idle, Pose.IdleBlink, .5);
+                if (intermediate == null || intermediate == motion.At(Pose.Idle, Pose.IdleBlink, 0) ||
+                    intermediate != motion.At(Pose.IdleBlink, Pose.Idle, .5))
+                    throw new InvalidDataException("Idle gesture intermediate frame");
+                var bitmap = (BitmapSource)((ImageDrawing)((DrawingGroup)intermediate.Drawing).Children[1]).ImageSource;
+                if (bitmap.DpiX != 192 || intermediate.Width != MotionFrames.Width || intermediate.Height != MotionFrames.Height)
+                    throw new InvalidDataException("High-density bitmap or anchor bounds");
+                ValidateVisibility(motion.SeatedBounds());
+                ValidateDrop(motion.SeatedBounds());
+                ValidateRest(motion);
+                var start = new Point(140, 420); var target = new Point(470, 325);
+                var arc = new JumpArc(start, target, 62);
+                if (arc.At(0) != start || arc.At(arc.Duration) != target || Math.Abs(arc.At(arc.Duration * .5).X - 305) > .1 ||
+                    Math.Abs(arc.At(arc.ApexTime).Y - 263) > .1 || arc.At(arc.ApexTime - .025).Y <= 263 ||
+                    arc.At(arc.ApexTime + .025).Y <= 263) throw new InvalidDataException("Jump trajectory");
+                if (new Planner(settings).Data.SizePercent != Planner.DefaultSizePercent)
+                    throw new InvalidDataException("Default pet size");
+                Directory.CreateDirectory(testRoot);
+                File.WriteAllText(settings, "{\"SizePercent\":115}");
+                var planner = new Planner(settings);
+                if (planner.Data.SizePercent != Planner.DefaultSizePercent)
+                    throw new InvalidDataException("Legacy pet size migration");
+                planner.Data.SizePercent = 145;
+                planner.Data.Tasks.Add(new Todo { Text = "桌宠测试", Done = true });
+                var now = DateTime.UtcNow;
+                var localNow = now.ToLocalTime();
+                if (planner.StartFocus(0, now) || !planner.StartFocus(25, now) ||
+                    planner.AddAlarm("闹钟测试", "25:70", localNow) ||
+                    !planner.AddAlarm("闹钟测试", localNow.AddMinutes(10).ToString("HH:mm"), localNow)) throw new InvalidDataException("Planner input");
+                var restored = new Planner(settings);
+                if (restored.Data.Tasks.Count != 1 || !restored.Data.Tasks[0].Done || restored.Data.Alarms.Count != 1 ||
+                    !restored.Data.FocusEndsUtc.HasValue || restored.Data.SizePercent != 145)
+                    throw new InvalidDataException("Planner persistence");
+                int alerts = 0;
+                restored.Alert += delegate(string message) { if (message.Contains("闹钟测试") && message.Contains("专注结束")) alerts++; };
+                restored.Tick(now.AddHours(2)); restored.Tick(now.AddHours(2));
+                if (alerts != 1 || restored.Data.Alarms.Count != 0 || restored.Data.FocusEndsUtc.HasValue) throw new InvalidDataException("Planner expiry");
+                var pet = new IslaWindow(motion, restored, false);
+                var petHandle = new WindowInteropHelper(pet).EnsureHandle();
+                if (petHandle == IntPtr.Zero) throw new InvalidDataException("Native pet window");
+                using (var input = new ActivityInput(HwndSource.FromHwnd(petHandle), delegate { }))
+                    if (!input.Registered) throw new InvalidDataException("Background mouse and keyboard activity registration");
+                VerifyTaskbarLayer();
+                pet.VerifyDrag();
+                pet.VerifyJumpSize();
+                pet.VerifyDropAndPerformance();
+                var panel = new PlannerWindow(restored);
+                if (new WindowInteropHelper(panel).EnsureHandle() == IntPtr.Zero) throw new InvalidDataException("Planner window");
+                panel.Close(); pet.Close();
+                if (Environment.GetEnvironmentVariable("ISLA_TEST_RENDER") == "1") WriteArtPreview(motion, report + ".png");
+                File.WriteAllText(Path.Combine(testRoot, "touch-01.wav"), "fixture");
+                File.WriteAllText(Path.Combine(testRoot, "touch-02.mp3"), "fixture");
+                File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
+                if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
+                    throw new InvalidDataException("Local recording routing");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; idle scenes; reversible seated motion and input filtering; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                return 0;
+            }
+            catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
+            finally
+            {
+                if (Directory.Exists(testRoot))
+                {
+                    foreach (var item in new[] { "planner.json", "planner.json.tmp", "planner.json.bak", "touch-01.wav", "touch-02.mp3", "touch.txt" })
+                    {
+                        var file = Path.Combine(testRoot, item);
+                        if (File.Exists(file)) File.Delete(file);
+                    }
+                    Directory.Delete(testRoot);
+                }
+            }
+        }
+
+        private static void ValidateRest(MotionFrames motion)
+        {
+            if (!ActivityInput.IsPress(0, 1) || !ActivityInput.IsPress(0, 0x100) || !ActivityInput.IsPress(1, 2) ||
+                ActivityInput.IsPress(0, 0) || ActivityInput.IsPress(0, 2) || ActivityInput.IsPress(0, 0x400) ||
+                ActivityInput.IsPress(1, 1))
+                throw new InvalidDataException("Detect key and button presses only");
+            foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })
+            {
+                if (motion.RestingAt(pose, 0, 1) != motion.At(pose, pose, 0) ||
+                    motion.RestingAt(pose, 1, 1) != motion.At(Pose.Lie, Pose.Lie, 0) ||
+                    motion.RestingAt(pose, 0, .5) == motion.At(pose, pose, 0) ||
+                    motion.RestingAt(pose, .5, 1) == motion.At(Pose.Lie, Pose.Lie, 0))
+                    throw new InvalidDataException("Seated animation endpoints and intermediate cels for " + pose);
+            }
+            var rest = new SeatedRest();
+            rest.Reset(0);
+            rest.Advance(4.5, true);
+            rest.Advance(5, true);
+            if (rest.Gesture <= 0 || rest.Gesture >= 1 || rest.Recline != 0)
+                throw new InvalidDataException("Sitting gesture");
+            rest.Input(24);
+            rest.Advance(53.99, true);
+            if (rest.Recline != 0) throw new InvalidDataException("Input did not postpone reclining");
+            for (int i = 0; i <= 32; i++) rest.Advance(54 + i / 60d, true);
+            double halfway = rest.Recline;
+            if (halfway <= .2 || halfway >= .9) throw new InvalidDataException("Reclining timeline");
+            rest.Input(54.54);
+            rest.Advance(54.55, true);
+            if (Math.Abs(rest.Recline - halfway) > .03) throw new InvalidDataException("Reversing from the current drawing");
+            for (int i = 1; i <= 150; i++) rest.Advance(54.55 + i / 60d, true);
+            if (rest.Recline != 0) throw new InvalidDataException("Return to the same seated pose");
+            for (int i = 0; i <= 300; i++) rest.Advance(84.54 + i / 60d, true);
+            if (rest.Recline != 1) throw new InvalidDataException("Recline completes");
+            rest.Input(89.55);
+            for (int i = 0; i <= 150; i++) rest.Advance(89.55 + i / 60d, true);
+            if (rest.Recline != 0) throw new InvalidDataException("Wake from a settled lie");
+
+            rest.Reset(0);
+            rest.Preview(0);
+            for (int i = 0; i <= 38; i++) rest.Advance(i / 60d, false);
+            if (rest.Gesture <= 0 || rest.Gesture >= 1 || rest.Recline != 0)
+                throw new InvalidDataException("Preview plays a seated gesture");
+            for (int i = 39; i <= 300; i++) rest.Advance(i / 60d, false);
+            if (rest.Recline != 1) throw new InvalidDataException("Preview bypasses the normal idle wait");
+            rest.Input(5);
+            for (int i = 301; i <= 450; i++) rest.Advance(i / 60d, false);
+            if (rest.Recline != 0) throw new InvalidDataException("Input exits a sleep preview");
+        }
+
+        private static void VerifyTaskbarLayer()
+        {
+            var pet = LayerProbe();
+            var bar = LayerProbe();
+            try
+            {
+                pet.Show();
+                bar.Show();
+                var petHandle = new WindowInteropHelper(pet).Handle;
+                var barHandle = new WindowInteropHelper(bar).Handle;
+                bar.Topmost = true;
+                if (!DesktopSurfaces.IsAbove(barHandle, petHandle)) throw new InvalidDataException("Taskbar layer fixture");
+                DesktopSurfaces.KeepAboveTaskbar(petHandle, barHandle);
+                if (!DesktopSurfaces.IsAbove(petHandle, barHandle) || pet.IsActive)
+                    throw new InvalidDataException("Taskbar raises above a perched pet without moving keyboard focus");
+            }
+            finally { bar.Close(); pet.Close(); }
+        }
+
+        private static Window LayerProbe()
+        {
+            return new Window { Left = -30000, Top = -30000, Width = 2, Height = 2,
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
+                ShowActivated = false, ShowInTaskbar = false, Background = Brushes.Transparent };
+        }
+
+        private static void ValidateVisibility(Rect bounds)
+        {
+            var screen = new Rect(0, 0, 1640, 980);
+            var screens = new[] { screen };
+            var seat = SillGeometry.SeatFootprint(bounds, 1.15, false);
+            var back = new ScreenSurface(new IntPtr(2), new Rect(80, 290, 600, 400));
+            var cover = new ScreenSurface(new IntPtr(1), new Rect(70, 200, 700, 220));
+            var z = new SurfaceStack(new[] { cover, back });
+            if (z.NearestExposed(back, 470, seat, screens, 0, 1200).HasValue ||
+                z.NearestExposed(cover, 470, seat, screens, 0, 1200) != 470)
+                throw new InvalidDataException("Covered rear sill or front window rejected");
+            var partial = new ScreenSurface(new IntPtr(4), new Rect(90, 214, 250, 100));
+            var far = new ScreenSurface(new IntPtr(5), new Rect(400, 500, 280, 100), false);
+            z = new SurfaceStack(new[] { far, partial, back });
+            double? exposed = z.NearestExposed(back, 200, seat, screens, 0, 1200);
+            if (exposed != partial.Frame.Right - seat.Left || z.NearestExposed(back, 550, seat, screens, 0, 1200) != 550)
+                throw new InvalidDataException("Partial sill after subtracting blockers");
+
+            double top = -seat.Top + 1;
+            var high = new ScreenSurface(new IntPtr(6), new Rect(72, top, 1535, 820));
+            var clippedHead = new ScreenSurface(new IntPtr(7), new Rect(72, top - 2, 1535, 820));
+            var clippedFeet = new ScreenSurface(new IntPtr(8), new Rect(72, screen.Bottom - seat.Bottom + 1, 600, 200));
+            z = new SurfaceStack(new[] { high, clippedHead, clippedFeet });
+            if (z.NearestExposed(high, 1010, seat, screens, 0, screen.Right) != 1010 ||
+                z.NearestExposed(clippedHead, 1010, seat, screens, 0, screen.Right).HasValue ||
+                z.NearestExposed(clippedFeet, 500, seat, screens, 0, screen.Right).HasValue)
+                throw new InvalidDataException("A seated figure must fit at the selected size");
+
+            var leftScreen = new Rect(-1200, -100, 1200, 800);
+            var edge = new ScreenSurface(new IntPtr(9), new Rect(-1280, 300, 400, 200));
+            z = new SurfaceStack(new[] { edge });
+            var mirrored = SillGeometry.SeatFootprint(bounds, 1.15, true);
+            if (z.NearestExposed(edge, -1280, mirrored, new[] { leftScreen, screen },
+                double.NegativeInfinity, double.PositiveInfinity) != leftScreen.Left - mirrored.Left)
+                throw new InvalidDataException("Full-size mirror at a monitor edge");
+
+            var destination = new Point(1010, top);
+            var arc = SillGeometry.WindowJump(new Point(110, 350), destination, 1.15);
+            if (Math.Abs(arc.At(arc.ApexTime).Y - (top - 46 * 1.15)) > .001 ||
+                arc.At(arc.Duration) != destination || 900 / arc.Duration > 1250.001)
+                throw new InvalidDataException("Low jump arc and bounded horizontal speed");
+        }
+
+        private static void ValidateDrop(Rect bounds)
+        {
+            var screen = new Rect(0, 0, 1640, 980);
+            var screens = new[] { screen };
+            var seat = SillGeometry.SeatFootprint(bounds, 1.15, false);
+            var window = new ScreenSurface(new IntPtr(1), new Rect(200, 280, 600, 480));
+            var bar = new ScreenSurface(new IntPtr(2), new Rect(0, 932, 1640, 48), true, true);
+            var stack = new SurfaceStack(new[] { bar, window });
+            var hit = SillGeometry.NearestDrop(stack, new Point(186, 295), seat, screens);
+            if (hit == null || hit.Item1.Handle != window.Handle || hit.Item2 != new Point(200, 280))
+                throw new InvalidDataException("Drag should acquire a nearby exposed window edge");
+            hit = SillGeometry.NearestDrop(stack, new Point(500, 949), seat, screens);
+            if (hit == null || !hit.Item1.IsTaskbar || hit.Item2.Y != bar.Frame.Top)
+                throw new InvalidDataException("Drag must use the actual taskbar edge");
+            var shallow = new ScreenSurface(bar.Handle, new Rect(0, 956, 1640, 24), true, true);
+            hit = SillGeometry.NearestDrop(new SurfaceStack(new[] { shallow }), new Point(500, 978), seat, screens);
+            if (hit == null || hit.Item2.Y != shallow.Frame.Top || hit.Item2.Y + seat.Bottom <= screen.Bottom)
+                throw new InvalidDataException("Shallow taskbar must allow feet below the screen");
+            var hidden = new ScreenSurface(bar.Handle, new Rect(0, 978, 1640, 48), true, true);
+            if (SillGeometry.NearestDrop(new SurfaceStack(new[] { hidden }), new Point(500, 974), seat, screens) != null ||
+                SillGeometry.NearestDrop(stack, new Point(500, 360), seat, screens) != null)
+                throw new InvalidDataException("A hidden bar or distant edge must not catch a drag");
+        }
+
+        private static void WriteArtPreview(MotionFrames motion, string path)
+        {
+            const int tile = 172, columns = 6, rows = 4;
+            var visual = new DrawingVisual();
+            var ground = new Pen(Brushes.Silver, 1);
+            using (var drawing = visual.RenderOpen())
+            {
+                drawing.DrawRectangle(Brushes.WhiteSmoke, null, new Rect(0, 0, tile * columns, tile * rows));
+                var examples = new[] { Tuple.Create(Pose.Contact, Pose.Recoil), Tuple.Create(Pose.Crouch, Pose.PushOff),
+                    Tuple.Create(Pose.Descend, Pose.Land), Tuple.Create(Pose.Dance, Pose.DanceFar) };
+                for (int row = 0; row < examples.Length; row++)
+                for (int column = 0; column < columns; column++)
+                {
+                    var frame = motion.At(examples[row].Item1, examples[row].Item2, column / (double)(columns - 1));
+                    double x = column * tile + tile / 2.0;
+                    double y = row * tile + 128;
+                    drawing.DrawLine(ground, new Point(x - 55, y), new Point(x + 55, y));
+                    drawing.DrawImage(frame, new Rect(x - MotionFrames.AnchorX * .7, y - MotionFrames.AnchorY * .7, MotionFrames.Width * .7, MotionFrames.Height * .7));
+                }
+            }
+            var target = new RenderTargetBitmap(tile * columns, tile * rows, 96, 96, PixelFormats.Pbgra32);
+            target.Render(visual);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(target));
+            using (var stream = File.Create(path)) encoder.Save(stream);
+        }
+    }
+}
