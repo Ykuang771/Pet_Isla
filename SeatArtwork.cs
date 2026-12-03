@@ -13,18 +13,26 @@ namespace IslaDesktop
         public static readonly string[] ClipNames =
         {
             "idle-Sit", "idle-SitFront", "idle-SitSide", "hair-Sit", "hair-SitFront", "hair-SitSide",
-            "turn-SitFront", "turn-SitSide", "recline", "floor"
+            "sleep-Sit", "sleep-SitFront", "sleep-SitSide", "recline", "floor",
+            "Kick-Sit", "Blink-Sit", "Nod-Sit", "Tilt-Sit",
+            "Kick-SitSide", "Blink-SitSide", "Nod-SitSide", "Tilt-SitSide"
         };
 
         public static int FrameCount(string name)
         {
             switch (name)
             {
-                case "idle-Sit": case "idle-SitFront": case "idle-SitSide": return 6;
-                case "turn-SitFront": case "turn-SitSide": return 3;
-                case "hair-Sit": case "hair-SitFront": case "hair-SitSide": return 32;
-                case "recline": return 17;
-                case "floor": return 22;
+                case "idle-Sit": case "idle-SitSide": return 1;
+                case "idle-SitFront": return 6;
+                case "hair-SitFront": return 32;
+                case "hair-Sit": case "hair-SitSide": return 88;
+                case "sleep-Sit": case "sleep-SitFront": case "sleep-SitSide": return 22;
+                case "recline": return 27;
+                case "floor": return 58;
+                case "Kick-Sit": case "Kick-SitSide": return 14;
+                case "Blink-Sit": case "Blink-SitSide": return 3;
+                case "Nod-Sit": case "Nod-SitSide": return 10;
+                case "Tilt-Sit": case "Tilt-SitSide": return 15;
                 default: throw new InvalidDataException("Unknown seated clip: " + name);
             }
         }

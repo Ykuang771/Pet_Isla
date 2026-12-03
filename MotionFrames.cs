@@ -128,97 +128,47 @@ namespace IslaDesktop
         private const double GestureStart = .27;
         private static readonly double[] IdleCues = { .285, .31, .335, .36, .385, .41 };
 
-        public DrawingImage RestingAt(Pose pose, double recline, double gesture)
+        public DrawingImage SeatedAt(Pose pose, SeatedRest rest)
+        {
+            return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
+        }
+
+        private static DrawingImage CelAt(DrawingImage[] frames, double progress)
+        {
+            return frames[(int)Math.Round(progress * (frames.Length - 1))];
+        }
+
+        private static string AccentClip(Pose pose, SeatGesture gesture) { return gesture + "-" + pose; }
+
+        public DrawingImage RestingAt(Pose pose, double recline, double gesture,
+            SeatGesture accent = SeatGesture.None, double accentProgress = 0)
         {
             if (pose == Pose.Lie || recline >= 1) return stills[Pose.Lie];
-            if (recline <= 0)
+            if (recline > 0) return CelAt(reclines[pose], recline);
+            var hair = restSequences["hair-" + pose];
+            if (pose != Pose.SitFront)
             {
-                var idle = restSequences["idle-" + pose];
-                if (gesture >= GestureStart && gesture < IdleCues[IdleCues.Length - 1])
-                    for (int i = 0; i < IdleCues.Length; i++)
-                        if (gesture < IdleCues[i]) return i == 0 ? stills[pose] : idle[i];
-                if (gesture < .09 || gesture >= .92) return stills[pose];
-                var hair = restSequences["hair-" + pose];
-                return hair[Math.Min(hair.Length - 1, (int)(gesture * hair.Length))];
+                if (accent != SeatGesture.None)
+                {
+                    var cels = restSequences[AccentClip(pose, accent)];
+                    double swing = 1 - Math.Abs(2 * accentProgress - 1);
+                    int step = (int)Math.Round(swing * cels.Length);
+                    if (step > 0) return cels[step - 1];
+                }
+                return gesture >= .015 && gesture < 1 ? hair[(int)(gesture * hair.Length)] : stills[pose];
             }
-            var frames = reclines[pose];
-            return frames[(int)Math.Round(recline * (frames.Length - 1))];
+            var idle = restSequences["idle-" + pose];
+            if (gesture >= GestureStart && gesture < IdleCues[IdleCues.Length - 1])
+                for (int i = 0; i < IdleCues.Length; i++)
+                    if (gesture < IdleCues[i]) return i == 0 ? stills[pose] : idle[i];
+            return gesture < .09 || gesture >= .92 ? stills[pose] : hair[(int)(gesture * hair.Length)];
         }
 
         public DrawingImage FloorRestingAt(double progress)
         {
             var frames = restSequences["floor"];
-            int step = (int)Math.Round(progress * frames.Length);
-            return step == 0 ? stills[Pose.Idle] : frames[step - 1];
-        }
-
-        public static Pose PoseForDirection(int direction)
-        {
-            switch (Math.Abs(direction))
-            {
-                case 0: return Pose.SitFront;
-                case 1: return Pose.Sit;
-                default: return Pose.SitSide;
-            }
-        }
-
-        private DrawingImage[] TurnToNextAngle(int from, int to)
-        {
-            int a = Math.Abs(from), b = Math.Abs(to);
-            bool frontArc = Math.Min(a, b) == 0;
-            var cels = restSequences[frontArc ? "turn-SitFront" : "turn-SitSide"];
-            return (frontArc == (a < b)) ? cels : cels.Reverse().ToArray();
-        }
-
-        public SeatTurn BuildSeatTurn(int from, int to)
-        {
-            if (from == to || Math.Abs(from) > 2 || Math.Abs(to) > 2)
-                throw new ArgumentOutOfRangeException("to");
-            var drawings = new List<SeatTurn.Frame>();
-            for (int n = from; n != to; )
-            {
-                int next = n + Math.Sign(to - n);
-                bool left = n < 0 || next < 0;
-                foreach (var cel in TurnToNextAngle(n, next)) drawings.Add(new SeatTurn.Frame(cel, left));
-                var pose = PoseForDirection(next);
-                drawings.Add(new SeatTurn.Frame(stills[pose], next < 0));
-                n = next;
-            }
-            return new SeatTurn(to, drawings.ToArray());
-        }
-
-        internal sealed class SeatTurn
-        {
-            public struct Frame
-            {
-                public readonly DrawingImage Drawing;
-                public readonly bool Left;
-                public Frame(DrawingImage drawing, bool left) { Drawing = drawing; Left = left; }
-            }
-
-            public readonly int Direction;
-            private readonly Frame[] drawings;
-            public readonly Rect Bounds;
-            public double Duration { get { return drawings.Length * .085; } }
-
-            public SeatTurn(int direction, Frame[] drawings)
-            {
-                Direction = direction;
-                this.drawings = drawings;
-                var bounds = Rect.Empty;
-                foreach (var frame in drawings)
-                {
-                    var cel = VisibleBounds(frame.Drawing);
-                    cel.Offset(-AnchorX, -AnchorY);
-                    bounds.Union(SillGeometry.SeatFootprint(cel, 1, frame.Left));
-                }
-                Bounds = bounds;
-            }
-
-            public Frame At(double elapsed)
-            {
-                return drawings[Math.Min(drawings.Length - 1, Math.Max(0, (int)(elapsed / .085)))];
-            }
+            int step = (int)Math.Round(progress * (frames.Length - 1));
+            return step == 0 ? stills[Pose.Idle] : frames[step];
         }
 
         private void RegisterRestBounds()
@@ -228,11 +178,14 @@ namespace IslaDesktop
                 var bounds = VisibleBounds(stills[pose]);
                 if (pose != Pose.Lie)
                 {
-                    IEnumerable<DrawingImage> frames = new[] { stills[pose] };
-                    if (pose != Pose.Sit) frames = frames.Concat(restSequences["turn-" + pose]);
-                    reclines.Add(pose, frames.Concat(restSequences["recline"]).ToArray());
-                    foreach (var frame in reclines[pose].Concat(restSequences["idle-" + pose]).Concat(restSequences["hair-" + pose]))
+                    var frames = new[] { stills[pose] }.Concat(restSequences["sleep-" + pose]).Concat(restSequences["recline"]);
+                    reclines.Add(pose, frames.ToArray());
+                    foreach (var frame in frames.Concat(restSequences["idle-" + pose]).Concat(restSequences["hair-" + pose]))
                         bounds.Union(VisibleBounds(frame));
+                    if (pose != Pose.SitFront)
+                        foreach (SeatGesture accent in Enum.GetValues(typeof(SeatGesture)))
+                            if (accent != SeatGesture.None)
+                                foreach (var frame in restSequences[AccentClip(pose, accent)]) bounds.Union(VisibleBounds(frame));
                 }
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
@@ -267,6 +220,7 @@ namespace IslaDesktop
         {
             var art = Art.Load();
             var seated = SeatArtwork.Load();
+            art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })
                 art.Add(pose, seated["idle-" + pose][0]);
             art.Add(Pose.Lie, seated["recline"].Last());

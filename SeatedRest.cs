@@ -4,26 +4,39 @@ using System.Windows.Interop;
 
 namespace IslaDesktop
 {
+    internal enum SeatGesture { None, Kick, Blink, Nod, Tilt }
+
     internal sealed class SeatedRest
     {
         public const double IdleSeconds = 30;
         public const double PreviewWait = 2.35;
         public double Recline { get; private set; }
         public double Gesture { get; private set; }
-        public bool AtNeutral { get { return Gesture < .09 || Gesture >= .92; } }
-        public bool IsPreviewing { get { return preview; } }
+        public SeatGesture Accent { get; private set; }
+        public double AccentProgress { get; private set; }
         private const double CycleSeconds = 8.4;
+        private readonly Random random;
         private double lastInput, lastFrame, velocity;
-        private bool preview;
+        private double nextAccent;
+        private bool preview, movingDown;
         private double? previewStarted;
+
+        public SeatedRest() : this(new Random()) { }
+
+        internal SeatedRest(Random random) { this.random = random; }
 
         public void Reset(double now)
         {
             Recline = Gesture = velocity = 0;
             lastInput = lastFrame = now;
-            preview = false;
+            preview = movingDown = false;
             previewStarted = null;
+            Accent = SeatGesture.None;
+            AccentProgress = 0;
+            ScheduleAccent(now);
         }
+
+        private void ScheduleAccent(double now) { nextAccent = now + 3 + random.NextDouble() * 6; }
 
         public void Input(double now)
         {
@@ -49,44 +62,76 @@ namespace IslaDesktop
             previewStarted = now - PreviewWait;
         }
 
-        public void Advance(double now, bool canRecline, bool settle = false, bool floor = false)
+        public void Advance(double now, bool canRecline, bool sideView = false, bool floor = false)
         {
-            // A delayed render tick should extend the exposure, not skip several poses.
-            double dt = Math.Max(0, Math.Min(.025, now - lastFrame));
+            // Keep the elapsed time on ordinary frames, including high-refresh displays.
+            // A stalled render should resume near the last visible pose.
+            double dt = Math.Max(0, Math.Min(1d / 30, now - lastFrame));
             lastFrame = now;
             if (preview && Recline == 0 && !previewStarted.HasValue)
             {
                 previewStarted = now;
-                if (AtNeutral && !floor) Gesture = .20;
+                if (!sideView && !floor && (Gesture < .09 || Gesture >= .92)) Gesture = .20;
             }
             bool drowsy = (canRecline && now - lastInput >= IdleSeconds) ||
                 (previewStarted.HasValue && now - previewStarted.Value >= PreviewWait);
             if (Recline == 0 && !floor)
             {
-                if (drowsy || settle)
+                if (sideView)
                 {
-                    // Close the current gesture along its nearest end before the body
-                    // changes pose. Leave the planted hips at the same seat point.
-                    if (!AtNeutral)
-                    {
-                        Gesture = Gesture < .48 ? Math.Max(0, Gesture - dt * .9) : Math.Min(1, Gesture + dt * .9);
-                        return;
-                    }
-                    Gesture = 0;
+                    Gesture = (Gesture + dt / 3.6) % 1;
+                    AdvanceAccent(now, dt, drowsy || preview);
+                    if (Accent != SeatGesture.None || !drowsy) return;
                 }
-                else
+                else if (!drowsy || (Gesture >= .27 && Gesture < .52))
                 {
-                    Gesture = (Gesture + dt / (preview ? 4.5 : CycleSeconds)) % 1;
+                    Gesture = (Gesture + dt / (drowsy ? 3.5 : preview ? 4.5 : CycleSeconds)) % 1;
+                    return;
                 }
             }
-            // Give the drawn cels regular exposures. Ramp through a reversal so an
-            // input in the middle starts from the cel that is already on screen.
-            double requestedSpeed = drowsy ? .78 : -.91;
-            double limit = 20 * dt;
-            velocity += Math.Max(-limit, Math.Min(limit, requestedSpeed - velocity));
-            Recline = Math.Max(0, Math.Min(1, Recline + velocity * dt));
-            if (Recline == 0 || Recline == 1) velocity = 0;
-            if (Recline > 0) Gesture = 0;
+            if (movingDown != drowsy)
+            {
+                // Change direction at the current exposure when input interrupts a fall.
+                movingDown = drowsy;
+                velocity = 0;
+            }
+            double remaining = drowsy ? 1 - Recline : Recline;
+            if (remaining == 0) return;
+            const double acceleration = 4.6;
+            double limit = floor ? (drowsy ? .57 : .67) : (drowsy ? .69 : .80);
+            double speed = Math.Min(limit, Math.Sqrt(2 * acceleration * remaining));
+            velocity = Math.Min(speed, velocity + acceleration * dt);
+            double travel = Math.Min(remaining, velocity * dt);
+            Recline = travel == remaining ? (drowsy ? 1 : 0) : Recline + (drowsy ? travel : -travel);
+            Gesture = 0;
+            if (Recline == 0 || Recline == 1)
+            {
+                velocity = 0;
+                if (Recline == 0) ScheduleAccent(now);
+            }
+        }
+
+        private void AdvanceAccent(double now, double dt, bool finishing)
+        {
+            if (Accent == SeatGesture.None)
+            {
+                if (!finishing && now >= nextAccent)
+                    Accent = (SeatGesture)random.Next((int)SeatGesture.Kick, (int)SeatGesture.Tilt + 1);
+                return;
+            }
+            double duration;
+            switch (Accent)
+            {
+                case SeatGesture.Blink: duration = .21; break;
+                case SeatGesture.Kick: duration = .98; break;
+                case SeatGesture.Nod: duration = .69; break;
+                default: duration = 1.08; break;
+            }
+            AccentProgress += dt / duration;
+            if (AccentProgress < 1) return;
+            Accent = SeatGesture.None;
+            AccentProgress = 0;
+            ScheduleAccent(now);
         }
     }
 
