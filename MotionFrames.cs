@@ -30,8 +30,8 @@ namespace IslaDesktop
         private readonly Dictionary<string, DrawingImage[]> restSequences = new Dictionary<string, DrawingImage[]>();
         private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
-        private Rect floorRestBounds;
-        public Rect FloorRestBounds { get { return floorRestBounds; } }
+        private Rect[] floorClearance;
+        public Rect FloorRestBounds { get { return floorClearance[floorClearance.Length - 1]; } }
 
         private static string Key(Pose a, Pose b) { return a + "-" + b; }
 
@@ -166,10 +166,13 @@ namespace IslaDesktop
 
         public DrawingImage FloorRestingAt(double progress)
         {
-            var frames = restSequences["floor"];
-            int step = (int)Math.Round(progress * (frames.Length - 1));
-            return step == 0 ? stills[Pose.Idle] : frames[step];
+            int step = FloorStep(progress);
+            return step == 0 ? stills[Pose.Idle] : restSequences["floor"][step];
         }
+
+        public Rect FloorClearanceAt(double progress) { return floorClearance[FloorStep(progress)]; }
+
+        private int FloorStep(double progress) { return (int)Math.Round(progress * (floorClearance.Length - 1)); }
 
         private void RegisterRestBounds()
         {
@@ -190,9 +193,15 @@ namespace IslaDesktop
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
             }
-            floorRestBounds = VisibleBounds(stills[Pose.Idle]);
-            foreach (var frame in restSequences["floor"]) floorRestBounds.Union(VisibleBounds(frame));
-            floorRestBounds.Offset(-AnchorX, -AnchorY);
+            var floorFrames = restSequences["floor"];
+            floorClearance = new Rect[floorFrames.Length];
+            var occupied = VisibleBounds(stills[Pose.Idle]);
+            for (int i = 0; i < floorFrames.Length; i++)
+            {
+                occupied.Union(VisibleBounds(floorFrames[i]));
+                floorClearance[i] = occupied;
+                floorClearance[i].Offset(-AnchorX, -AnchorY);
+            }
         }
 
         public static Rect VisibleBounds(DrawingImage frame)

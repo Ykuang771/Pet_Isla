@@ -836,11 +836,9 @@ namespace IslaDesktop
                     seatedRest.Advance(time, false, false, true);
                     double progress = seatedRest.Recline;
                     var floorFrame = motion.FloorRestingAt(progress);
-                    var frameBounds = MotionFrames.VisibleBounds(floorFrame);
-                    frameBounds.Offset(-MotionFrames.AnchorX, -MotionFrames.AnchorY);
-                    var footprint = SillGeometry.SeatFootprint(frameBounds, displayScale, facingLeft);
-                    // The feet can reach the edge before the planned weight transfer.
-                    // Keep the current cel in bounds even while waking in reverse.
+                    // Keep the room made by earlier cels so a narrowing pose
+                    // cannot pull the window back before the next wider cel.
+                    var footprint = SillGeometry.SeatFootprint(motion.FloorClearanceAt(progress), displayScale, facingLeft);
                     double preferredX = floorOrigin.X + floorShift * Smooth((progress - .40) / .46);
                     double pixelMargin = .5 / surfaces.ScaleX;
                     double visibleX = Limit(preferredX, floorArea.Left - footprint.Left + pixelMargin,
@@ -1327,6 +1325,20 @@ namespace IslaDesktop
                 motion.FloorRestingAt(.4) == motion.FloorRestingAt(1) ||
                 motion.FloorRestBounds.Bottom > 2)
                 throw new InvalidDataException("Floor sleep has a standing start, grounded frames, and a distinct endpoint");
+            int floorFrames = SeatArtwork.FrameCount("floor");
+            Rect occupied = motion.FloorClearanceAt(0);
+            for (int frame = 1; frame < floorFrames; frame++)
+            {
+                double phase = frame / (double)(floorFrames - 1);
+                Rect clearance = motion.FloorClearanceAt(phase);
+                Rect visible = MotionFrames.VisibleBounds(motion.FloorRestingAt(phase));
+                visible.Offset(-MotionFrames.AnchorX, -MotionFrames.AnchorY);
+                Rect checkedBounds = clearance;
+                checkedBounds.Inflate(1e-6, 1e-6);
+                if (!checkedBounds.Contains(occupied) || !checkedBounds.Contains(visible))
+                    throw new InvalidDataException("Floor sleep must keep the space already cleared at the screen edge");
+                occupied = clearance;
+            }
             rest.BeginFloorRest(0);
             for (int i = 1; i <= 160; i++) rest.Advance(i / 60d, false, false, true);
             if (rest.Recline != 1) throw new InvalidDataException("Standing sleep completes");

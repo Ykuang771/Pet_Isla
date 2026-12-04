@@ -98,7 +98,8 @@ namespace IslaDesktop
             double remaining = drowsy ? 1 - Recline : Recline;
             if (remaining == 0) return;
             const double acceleration = 4.6;
-            double limit = floor ? (drowsy ? .54 : .62) : (drowsy ? .69 : .80);
+            // Allow the added standing exposures to play at about the same cadence.
+            double limit = floor ? (drowsy ? .49 : .565) : (drowsy ? .69 : .80);
             double speed = Math.Min(limit, Math.Sqrt(2 * acceleration * remaining));
             velocity = Math.Min(speed, velocity + acceleration * dt);
             double travel = Math.Min(remaining, velocity * dt);
