@@ -233,10 +233,9 @@ namespace IslaDesktop
                 if (Array.IndexOf(Walk, pose) < 0) art[pose] = Art.MatchHair(art[pose], 5);
             foreach (var clip in seated)
             {
-                // The standing sleep atlas already contains the final palette.
-                if (clip.Key == "floor") continue;
                 for (int i = 0; i < clip.Value.Length; i++)
-                    clip.Value[i] = Art.MatchHair(clip.Value[i], -2);
+                    clip.Value[i] = clip.Key == "floor" ? SeatArtwork.MatchFloorPalette(clip.Value[i], i) :
+                        Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
             }
             art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })

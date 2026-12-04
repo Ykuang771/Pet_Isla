@@ -56,6 +56,41 @@ namespace IslaDesktop
             return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
         }
 
+        // Bring the painted rest cels into the gait palette without changing
+        // their alpha, skin, warm trim or the darkest ink.
+        public static Sprite MatchRestPalette(Sprite sprite, double hairLift, double clothLift, double separation)
+        {
+            var source = new FormatConvertedBitmap(sprite.Image, PixelFormats.Bgra32, null, 0);
+            int stride = source.PixelWidth * 4;
+            var pixels = new byte[stride * source.PixelHeight];
+            source.CopyPixels(pixels, stride, 0);
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i + 3] < 12) continue;
+                int blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
+                double cool = ToneRamp((blue - red + 9) / 9.0) * ToneRamp((17 - (red - green)) / 9.0);
+                double midtone = cool * ToneRamp((green - 88) / 48.0);
+                double hair = ToneRamp((blue - green - separation + 4) / 8.0);
+                double fabric = 1 - hair;
+                double lift = midtone * (1 - ToneRamp((green - 218) / 34.0));
+
+                double fabricLight = (red + green + blue) / 3.0 + clothLift;
+                fabricLight -= .48 * Math.Max(0, fabricLight - 219);
+                double hairLight = hairLift * lift;
+                double fabricAmount = .70 * midtone * fabric;
+                double hairAmount = .76 * midtone * hair;
+                pixels[i] = ToneChannel(blue, hairLight * hair + fabricAmount * (fabricLight + 4 - blue) +
+                    hairAmount * -Math.Max(0, blue - green - 13));
+                pixels[i + 1] = ToneChannel(green, hairLight * hair + fabricAmount * (fabricLight - green));
+                pixels[i + 2] = ToneChannel(red, hairLight * hair + fabricAmount * (fabricLight - 2 - red) +
+                    hairAmount * -Math.Max(0, red - green - 3));
+            }
+            var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
+                PixelFormats.Bgra32, null, pixels, stride);
+            matched.Freeze();
+            return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
+        }
+
         private static byte ToneChannel(int value, double offset)
         {
             return (byte)Math.Round(Math.Max(0, Math.Min(255, value + offset)));

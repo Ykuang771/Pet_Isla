@@ -8,9 +8,9 @@ namespace IslaDesktop
     internal sealed partial class WalkCycle
     {
         private static readonly Brush Ink = Paint(60, 55, 63);
-        private static readonly Brush Cloth = Paint(229, 225, 234);
-        private static readonly Brush ClothShade = Paint(194, 187, 205);
-        private static readonly Brush ClothLight = Paint(243, 239, 247);
+        private static readonly Brush Cloth = Paint(215, 218, 224);
+        private static readonly Brush ClothShade = Paint(183, 189, 197);
+        private static readonly Brush ClothLight = Paint(231, 234, 240);
         private static readonly Brush Skin = Paint(251, 230, 215);
         private static readonly Brush SkinShade = Paint(237, 209, 199);
         private static readonly Brush SkinLight = Paint(253, 234, 221);
@@ -21,7 +21,7 @@ namespace IslaDesktop
         private static readonly Pen ClothEdge = Edge(Ink, .59);
         private static readonly Pen SkinEdge = Edge(Paint(143, 118, 110), .55);
         private static readonly Pen FarSkinEdge = Edge(Paint(131, 105, 105), .51);
-        private static readonly Pen FoldEdge = Edge(Paint(173, 162, 181), .42);
+        private static readonly Pen FoldEdge = Edge(Paint(163, 169, 178), .42);
         private static readonly Pen FoldLight = Edge(ClothLight, .50);
         private static readonly Pen KneeCrease = Edge(Paint(218, 188, 181), .43);
 

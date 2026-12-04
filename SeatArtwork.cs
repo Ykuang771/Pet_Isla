@@ -74,6 +74,23 @@ namespace IslaDesktop
             return result;
         }
 
+        internal static Sprite MatchFloorPalette(Sprite cel, int index)
+        {
+            // The palm-to-elbow cels were painted in two darker batches.
+            // Match their fabric and hair to the same standing reference.
+            switch (index)
+            {
+                case 0: return Art.MatchRestPalette(cel, 1, -3, 11);
+                case 9: case 10: case 11: case 13:
+                    return Art.MatchRestPalette(cel, 18, 24, 17);
+                case 12: case 14:
+                    return Art.MatchRestPalette(cel, 27, 30, 19);
+                case 17: case 18:
+                    return Art.MatchRestPalette(cel, 13, 7, 13);
+                default: return Art.MatchRestPalette(cel, 7, 7, 13);
+            }
+        }
+
         private static int Number(string[] fields, int index)
         {
             return int.Parse(fields[index], CultureInfo.InvariantCulture);
