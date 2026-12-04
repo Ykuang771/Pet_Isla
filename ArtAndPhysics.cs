@@ -30,6 +30,43 @@ namespace IslaDesktop
 
     internal static class Art
     {
+        // Keep the gait cel as the palette reference. The cool, lavender-only
+        // grade preserves the skin, necktie and neutral fabric highlights.
+        public static Sprite MatchHair(Sprite sprite, double lift)
+        {
+            var source = new FormatConvertedBitmap(sprite.Image, PixelFormats.Bgra32, null, 0);
+            int stride = source.PixelWidth * 4;
+            var pixels = new byte[stride * source.PixelHeight];
+            source.CopyPixels(pixels, stride, 0);
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i + 3] < 12) continue;
+                int blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
+                double lavender = ToneRamp((blue - green - 7) / 8.0) * ToneRamp((blue - red - 2) / 6.0) *
+                    ToneRamp((red - green + 3) / 7.0) * ToneRamp((28 - (red - green)) / 12.0) *
+                    ToneRamp((green - 81) / 51.0);
+                double exposure = lift * (1 - ToneRamp((green - 193) / 51.0));
+                pixels[i] = ToneChannel(blue, (exposure - 1.5) * lavender);
+                pixels[i + 1] = ToneChannel(green, (exposure + 3) * lavender);
+                pixels[i + 2] = ToneChannel(red, exposure * lavender);
+            }
+            var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
+                PixelFormats.Bgra32, null, pixels, stride);
+            matched.Freeze();
+            return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
+        }
+
+        private static byte ToneChannel(int value, double offset)
+        {
+            return (byte)Math.Round(Math.Max(0, Math.Min(255, value + offset)));
+        }
+
+        private static double ToneRamp(double value)
+        {
+            double t = Ramp(value);
+            return t * t * (3 - 2 * t);
+        }
+
         public static Dictionary<Pose, Sprite> Load()
         {
             var art = new Dictionary<Pose, Sprite>();

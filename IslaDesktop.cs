@@ -45,7 +45,8 @@ namespace IslaDesktop
         private double since, nextPerchCheck, captionUntil, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength;
         private const double WalkSpeed = 62;
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
-        private Rect dragArea;
+        private Point floorOrigin;
+        private Rect dragArea, floorArea;
         private bool captured, isDrag, facingLeft, rendering;
         private TimeSpan? lastRendering;
         private IntPtr perch;
@@ -57,6 +58,7 @@ namespace IslaDesktop
         private Pose restPose = Pose.Sit, activeSeatPose = Pose.Sit;
         private Pose? previewSeatPose;
         private double standingInput, floorShift;
+        private bool floorPreviewRequested;
         private Pose drawnPose = Pose.Idle, reactionStart = Pose.Idle;
         private Point approachStart, climbStart;
         private double approachDuration, climbTop;
@@ -278,7 +280,8 @@ namespace IslaDesktop
 
         private void SavePosition()
         {
-            planner.Data.X = root.X; planner.Data.Y = root.Y;
+            var position = activity == Activity.FloorRest ? floorOrigin : root;
+            planner.Data.X = position.X; planner.Data.Y = position.Y;
             planner.Save();
         }
 
@@ -542,6 +545,7 @@ namespace IslaDesktop
             bool settling = activity == Activity.SettleSeat;
             reactionStart = drawnPose;
             activity = next;
+            floorPreviewRequested = false;
             walkRecoveryStrength = 0;
             idleStage.Clear();
             previewPerformance = null;
@@ -564,6 +568,7 @@ namespace IslaDesktop
         private void RecordInput(bool mouse = false)
         {
             standingInput = clock.Elapsed.TotalSeconds;
+            floorPreviewRequested = false;
             seatedRest.Input(standingInput);
             if (mouse && taskbarPerch) nextPerchCheck = 0;
         }
@@ -705,6 +710,13 @@ namespace IslaDesktop
         {
             if (!IsVisible) Show();
             if (activity == Activity.FloorRest) { seatedRest.Input(clock.Elapsed.TotalSeconds); return; }
+            if (activity != Activity.Idle) return;
+            if (character.Source != motion.FloorRestingAt(0))
+            {
+                floorPreviewRequested = true;
+                return;
+            }
+            floorOrigin = root;
             StartReaction(Activity.FloorRest);
             SetFloorShift();
             seatedRest.BeginFloorRest(since);
@@ -713,10 +725,8 @@ namespace IslaDesktop
         private void SetFloorShift()
         {
             var bounds = SillGeometry.SeatFootprint(motion.FloorRestBounds, displayScale, facingLeft);
-            var area = surfaces.WorkingArea(root);
-            double offset = Limit(root.X, area.Left - bounds.Left, area.Right - bounds.Right) - root.X;
-            floorShift = Limit(offset, -MotionFrames.AnchorX * displayScale - bounds.Left,
-                (MotionFrames.Width - MotionFrames.AnchorX) * displayScale - bounds.Right) / displayScale;
+            floorArea = surfaces.WorkingArea(floorOrigin);
+            floorShift = Limit(floorOrigin.X, floorArea.Left - bounds.Left, floorArea.Right - bounds.Right) - floorOrigin.X;
         }
 
         private void PreviewSeatedRest()
@@ -825,7 +835,19 @@ namespace IslaDesktop
                 case Activity.FloorRest:
                     seatedRest.Advance(time, false, false, true);
                     double progress = seatedRest.Recline;
-                    Draw(Pose.Idle, Pose.Lie, progress, floorShift * Smooth(progress / .65), 0, motion.FloorRestingAt(progress));
+                    var floorFrame = motion.FloorRestingAt(progress);
+                    var frameBounds = MotionFrames.VisibleBounds(floorFrame);
+                    frameBounds.Offset(-MotionFrames.AnchorX, -MotionFrames.AnchorY);
+                    var footprint = SillGeometry.SeatFootprint(frameBounds, displayScale, facingLeft);
+                    // The feet can reach the edge before the planned weight transfer.
+                    // Keep the current cel in bounds even while waking in reverse.
+                    double preferredX = floorOrigin.X + floorShift * Smooth((progress - .40) / .46);
+                    double pixelMargin = .5 / surfaces.ScaleX;
+                    double visibleX = Limit(preferredX, floorArea.Left - footprint.Left + pixelMargin,
+                        floorArea.Right - footprint.Right - pixelMargin);
+                    var floorPosition = new Point(visibleX, floorOrigin.Y);
+                    if (root != floorPosition) Place(floorPosition);
+                    Draw(Pose.Idle, Pose.Lie, progress, 0, 0, floorFrame);
                     if (progress == 0 && t > .09) StartReaction(Activity.Idle);
                     break;
                 case Activity.Jump:
@@ -855,8 +877,10 @@ namespace IslaDesktop
                     else Draw(Pose.Sip, Pose.Tea, Smooth((t - 1.65) / .28), 0, 0);
                     break;
                 default:
-                    if (activityInput != null && activityInput.Registered && !captured && !previewPerformance.HasValue &&
-                        idleStage.Visibility != Visibility.Visible && time - standingInput >= SeatedRest.IdleSeconds)
+                    bool idleLongEnough = activityInput != null && activityInput.Registered &&
+                        !previewPerformance.HasValue && time - standingInput >= SeatedRest.IdleSeconds;
+                    if ((floorPreviewRequested || idleLongEnough) && !captured && idleStage.Visibility != Visibility.Visible &&
+                        character.Source == motion.FloorRestingAt(0))
                         BeginFloorRest();
                     else DrawStandingIdle(t);
                     break;
@@ -1177,7 +1201,7 @@ namespace IslaDesktop
                     intermediate != motion.At(Pose.IdleBlink, Pose.Idle, .5))
                     throw new InvalidDataException("Idle gesture intermediate frame");
                 var bitmap = (BitmapSource)((ImageDrawing)((DrawingGroup)intermediate.Drawing).Children[1]).ImageSource;
-                if (bitmap.DpiX != 192 || intermediate.Width != MotionFrames.Width || intermediate.Height != MotionFrames.Height)
+                if (bitmap.DpiX != 96 * MotionFrames.IdleDensity || intermediate.Width != MotionFrames.Width || intermediate.Height != MotionFrames.Height)
                     throw new InvalidDataException("High-density bitmap or anchor bounds");
                 ValidateVisibility(motion.SeatedBounds());
                 ValidateDrop(motion.SeatedBounds());

@@ -28,7 +28,7 @@ namespace IslaDesktop
                 case "hair-Sit": case "hair-SitSide": return 88;
                 case "sleep-Sit": case "sleep-SitFront": case "sleep-SitSide": return 22;
                 case "recline": return 27;
-                case "floor": return 58;
+                case "floor": return 115;
                 case "Kick-Sit": case "Kick-SitSide": return 14;
                 case "Blink-Sit": case "Blink-SitSide": return 3;
                 case "Nod-Sit": case "Nod-SitSide": return 10;

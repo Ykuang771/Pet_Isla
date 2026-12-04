@@ -13,7 +13,7 @@ namespace IslaDesktop
     internal sealed class MotionFrames
     {
         public const int Width = 182, Height = 231, AnchorX = 91, AnchorY = 174;
-        internal const int Density = 2;
+        internal const int Density = 2, IdleDensity = 3;
         private const int PixelWidth = Width * Density, PixelHeight = Height * Density, Steps = 8;
         public static readonly Pose[] Walk = { Pose.Contact, Pose.Recoil, Pose.Passing, Pose.Reach,
             Pose.ContactFar, Pose.RecoilFar, Pose.PassingFar, Pose.ReachFar };
@@ -220,14 +220,21 @@ namespace IslaDesktop
         {
             var art = Art.Load();
             var seated = SeatArtwork.Load();
+            foreach (var pose in art.Keys.ToArray())
+                if (Array.IndexOf(Walk, pose) < 0) art[pose] = Art.MatchHair(art[pose], 5);
+            foreach (var clip in seated)
+                for (int i = 0; i < clip.Value.Length; i++)
+                {
+                    double lift = clip.Key == "floor" ? 24 - 17 * Ease((i / (double)(clip.Value.Length - 1) - .14) / .84) : -2;
+                    clip.Value[i] = Art.MatchHair(clip.Value[i], lift);
+                }
             art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })
                 art.Add(pose, seated["idle-" + pose][0]);
             art.Add(Pose.Lie, seated["recline"].Last());
             var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));
             var reduced = art.ToDictionary(item => item.Key, item => Raster(item.Value, 1));
-            foreach (var pose in IdleGestures)
-                images.Add(pose, IdleGesture(images[Pose.Idle], pose, 1));
+            var idlePixels = Raster(art[Pose.Idle], IdleDensity);
             using (var file = File.Create(path))
             using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
             {
@@ -238,7 +245,8 @@ namespace IslaDesktop
                 WritePng(zip, "gait/neutral.png", cycle.BakeHair(0, 0), WalkCycle.HairBounds);
                 for (int frame = 0; frame < WalkFrames; frame++)
                     WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)WalkFrames, 1), WalkCycle.HairBounds);
-                foreach (var pose in IdleGestures) Write(zip, pose.ToString(), images[pose]);
+                foreach (var pose in IdleGestures)
+                    Write(zip, pose.ToString(), IdleGesture(idlePixels, pose, 1), IdleDensity);
                 foreach (var clip in seated)
                 {
                     for (int i = 0; i < clip.Value.Length; i++)
@@ -255,7 +263,7 @@ namespace IslaDesktop
                     if (Array.IndexOf(IdleGestures, pair.Item2) >= 0)
                     {
                         for (int i = 1; i < Steps; i++)
-                            Write(zip, key + "/" + i, IdleGesture(images[Pose.Idle], pair.Item2, i / (double)Steps));
+                            Write(zip, key + "/" + i, IdleGesture(idlePixels, pair.Item2, i / (double)Steps), IdleDensity);
                         continue;
                     }
                     var a = images[pair.Item1]; var b = images[pair.Item2];
@@ -371,7 +379,8 @@ namespace IslaDesktop
                     }
                     byte[] pixels;
                     string[] parts = entry.FullName.Split('/');
-                    int density = Density;
+                    int density = parts[0] == "IdleBlink" || parts[0] == "IdleLook" ||
+                        parts[0] == "Idle-IdleBlink" || parts[0] == "Idle-IdleLook" ? IdleDensity : Density;
                     int x, y, width, height;
                     using (var data = new BinaryReader(entry.Open()))
                     {
@@ -449,10 +458,11 @@ namespace IslaDesktop
         {
             var frame = new byte[idle.Length];
             var pixel = new double[4];
-            for (int y = 0; y < PixelHeight; y++)
-                for (int x = 0; x < PixelWidth; x++)
+            const int width = Width * IdleDensity, height = Height * IdleDensity;
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
                 {
-                    double dx = x / (double)Density, dy = y / (double)Density;
+                    double dx = x / (double)IdleDensity, dy = y / (double)IdleDensity;
                     double head = Ease((76 - dy) / 25);
                     double sx = dx, sy = dy;
                     switch (pose)
@@ -466,8 +476,8 @@ namespace IslaDesktop
                             sy -= (dx - 94) * .075 * head * amount;
                             break;
                     }
-                    Sample(idle, sx * Density, sy * Density, pixel);
-                    int at = (y * PixelWidth + x) * 4;
+                    Sample(idle, sx * IdleDensity, sy * IdleDensity, pixel, width, height);
+                    int at = (y * width + x) * 4;
                     for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
                 }
             return frame;
@@ -532,12 +542,12 @@ namespace IslaDesktop
             { Pose.Land,       new[] { 104,62, 92,86, 84,114, 101,132, 84,162, 97,133, 88,164, 99,105, 116,106, 109,101, 123,94 } }
         };
 
-        private static void Sample(byte[] pixels, double x, double y, double[] values)
+        private static void Sample(byte[] pixels, double x, double y, double[] values, int width = PixelWidth, int height = PixelHeight)
         {
             int l = (int)Math.Floor(x), t = (int)Math.Floor(y);
-            if (l < 0 || t < 0 || l >= PixelWidth - 1 || t >= PixelHeight - 1) { Array.Clear(values, 0, 4); return; }
+            if (l < 0 || t < 0 || l >= width - 1 || t >= height - 1) { Array.Clear(values, 0, 4); return; }
             double u = x - l, v = y - t;
-            int stride = PixelWidth * 4, index = t * stride + 4 * l;
+            int stride = width * 4, index = t * stride + 4 * l;
             for (int c = 0; c < 4; c++, index++) values[c] =
                 (pixels[index] * (1 - u) + pixels[index + 4] * u) * (1 - v) +
                 (pixels[index + stride] * (1 - u) + pixels[index + stride + 4] * u) * v;
