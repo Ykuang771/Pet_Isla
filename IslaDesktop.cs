@@ -14,6 +14,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("0.3.7.0")]
+
 namespace IslaDesktop
 {
     internal enum Activity { Idle, Drag, SettleSeat, Sit, FloorRest, Jump, Approach, Climb, Dance, Pat, Food }
@@ -165,7 +167,8 @@ namespace IslaDesktop
                 foreach (Forms.ToolStripMenuItem option in sizeMenu.DropDownItems) option.Checked = (int)option.Tag == planner.Data.SizePercent;
                 foreach (Forms.ToolStripMenuItem option in rests.DropDownItems) option.Checked = (Pose)option.Tag == restPose;
             };
-            tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName, ContextMenuStrip = menu };
+            var version = typeof(IslaWindow).Assembly.GetName().Version.ToString(3);
+            tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName + " " + version, ContextMenuStrip = menu };
             tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ToggleVisibility(); };
             tray.BalloonTipClicked += delegate { ShowPlanner(); };
             planner.Alert += Alarm;
