@@ -8,7 +8,7 @@ namespace IslaDesktop
     internal sealed class SideSeatMotion
     {
         public const double BreathSeconds = 4.8, KickSeconds = 2.8, NodSeconds = 1.05;
-        private const int Padding = 8, BreathFrames = 144;
+        private const int Padding = 12, BreathFrames = 144;
         private readonly DrawingImage still;
         private readonly DrawingImage[] breaths = new DrawingImage[BreathFrames];
         private readonly byte[][] kicks, blinks;
@@ -54,6 +54,8 @@ namespace IslaDesktop
             double radians = 2 * Math.PI * step / BreathFrames;
             double chest = (.5 - .5 * Math.Cos(radians)) * breathAmount;
             double trailingHair = chest * .55 + .225 * (Math.Cos(.82) - Math.Cos(radians - .82)) * breathAmount;
+            double tuft = .50 * (Math.Cos(.55) - Math.Cos(radians - .55)) * breathAmount;
+            bool nod = accent == SeatGesture.Nod;
             double head = 0, shoulder = 0, tail = 0;
             byte[] source = neutral;
             switch (accent)
@@ -83,7 +85,7 @@ namespace IslaDesktop
             bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && source == neutral;
             if (breathingOnly)
             {
-                if (chest == 0 && trailingHair == 0) return still;
+                if (chest == 0 && trailingHair == 0 && tuft == 0) return still;
                 if (breathStrength == 1 && breaths[step] != null) return breaths[step];
             }
             var pixels = (byte[])source.Clone();
@@ -93,11 +95,13 @@ namespace IslaDesktop
                 {
                     int position = y * width + x;
                     Displacement w = weights[position];
-                    if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0) continue;
-                    double dx = chest * (1.25 * w.Shoulder + .42 * w.Head) - 6.6 * trailingHair * w.Hair +
-                        head * w.NodX + shoulder * 4.0 * w.Shoulder + tail * 3.4 * w.Hair;
-                    double dy = chest * (-3.1 * w.Shoulder - 1.25 * w.Head) - trailingHair * 2.1 * w.Hair +
-                        head * w.NodY + shoulder * 3.9 * w.Shoulder + tail * 1.4 * w.Hair;
+                    if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0 && w.TuftX == 0) continue;
+                    double arm = nod ? w.NodShoulder : w.Shoulder;
+                    double tuftSwing = tuft + .42 * tail;
+                    double dx = chest * (1.25 * w.Shoulder + .42 * w.Head) - 9.6 * trailingHair * w.Hair +
+                        head * w.NodX + shoulder * (nod ? 2.4 : 4.0) * arm + tail * 3.4 * w.Hair + tuftSwing * w.TuftX;
+                    double dy = chest * (-3.1 * w.Shoulder - 1.25 * w.Head) - trailingHair * 3.0 * w.Hair +
+                        head * w.NodY + shoulder * (nod ? 2.3 : 3.9) * arm + tail * 1.4 * w.Hair + tuftSwing * w.TuftY;
                     if (Math.Abs(dx) < .015 && Math.Abs(dy) < .015) continue;
                     CopySample(source, x - dx, y - dy, pixels, position * 4, width, height);
                 }
@@ -110,7 +114,7 @@ namespace IslaDesktop
 
         private struct Displacement
         {
-            public readonly float Head, Shoulder, Hair, NodX, NodY;
+            public readonly float Head, Shoulder, Hair, NodShoulder, NodX, NodY, TuftX, TuftY;
             public Displacement(int x, int y)
             {
                 // The palm and hip are outside the moving area. The upper arm
@@ -119,8 +123,15 @@ namespace IslaDesktop
                 Shoulder = (float)(Ease((187 - y) / 64d) * Ease((x - 56) / 31d) * Ease((y - 57) / 30d) *
                     Ease((184 - x) / 54d));
                 Hair = (float)(Ease((y - 59) / 91d) * Ease((79 - x) / 39d) * Ease((191 - y) / 15d));
+                // The delayed nod reaches the shoulder and arm, tapering out
+                // before the front of the jacket.
+                NodShoulder = (float)(Shoulder * Ease((105 - x) / 22d));
                 NodX = (float)(Head * ((76 - y) * .101 - .75));
                 NodY = (float)(Head * ((x - 96) * .101 + 1.8));
+                // The curved tuft is anchored where it leaves the crown.
+                double tuft = Ease((13 - y) / 10d) * Ease((x - 95) / 11d) * Ease((128 - x) / 7d);
+                TuftX = (float)(3.7 * tuft);
+                TuftY = (float)(3.8 * tuft * Ease((x - 101) / 15d));
             }
         }
 
