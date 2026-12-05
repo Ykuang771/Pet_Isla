@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.13.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.14.0")]
 
 namespace IslaDesktop
 {
@@ -651,8 +651,9 @@ namespace IslaDesktop
         {
             bool front = seatPose == Pose.SitFront;
             bool canRecline = activityInput != null && activityInput.Registered;
-            if (seatPose == Pose.SitSide) seatedRest.AdvanceProfile(time, canRecline);
-            else seatedRest.Advance(time, canRecline, !front);
+            if (front) seatedRest.AdvanceFront(time, canRecline);
+            else if (seatPose == Pose.SitSide) seatedRest.AdvanceProfile(time, canRecline);
+            else seatedRest.Advance(time, canRecline, true);
             Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
                 front ? (bool?)false : null);
         }
@@ -1331,6 +1332,23 @@ namespace IslaDesktop
                     motion.RestingAt(Pose.SitSide, 0, breathingPhase, SeatGesture.Kick, (beat + .5) / 3) == breathing)
                     throw new InvalidDataException("A profile kick must leave and return to the same breathing phase");
             }
+
+            rest = new SeatedRest(new Random(118));
+            rest.Reset(0);
+            observed.Clear();
+            last = SeatGesture.None;
+            int blinks = 0;
+            for (int tick = 0; tick < 3600; tick++)
+            {
+                rest.AdvanceFront(tick / 60d, false);
+                if (rest.Accent == SeatGesture.Blink && last != SeatGesture.Blink) blinks++;
+                observed.Add(rest.Accent);
+                last = rest.Accent;
+            }
+            if (blinks < 7 || !observed.Contains(SeatGesture.Kick) || !observed.Contains(SeatGesture.Nod) ||
+                motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Blink, .4) ==
+                    motion.RestingAt(Pose.SitFront, 0, breathingPhase))
+                throw new InvalidDataException("Front sitting must blink independently and retain the other gestures");
         }
 
         private static void VerifyTaskbarLayer()

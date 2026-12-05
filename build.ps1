@@ -20,7 +20,7 @@ try {
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
     $sources = @('ArtAndPhysics.cs', 'IdleStage.cs', 'IslaDesktop.cs', 'MotionFrames.cs', 'Planner.cs',
-        'SeatArtwork.cs', 'SeatedRest.cs', 'SideSeatMotion.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
     & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }

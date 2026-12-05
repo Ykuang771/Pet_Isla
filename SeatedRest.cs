@@ -20,7 +20,7 @@ namespace IslaDesktop
         private double lastInput, lastFrame, velocity;
         private double nextAccent;
         private bool preview, movingDown;
-        private double? previewStarted;
+        private double? previewStarted, nextBlink;
 
         public SeatedRest() : this(new Random()) { }
 
@@ -33,6 +33,7 @@ namespace IslaDesktop
             lastInput = lastFrame = now;
             preview = movingDown = false;
             previewStarted = null;
+            nextBlink = null;
             Accent = SeatGesture.None;
             AccentProgress = 0;
             ScheduleAccent(now);
@@ -69,7 +70,12 @@ namespace IslaDesktop
             AdvanceRest(now, canRecline, true, false, true);
         }
 
-        private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile)
+        public void AdvanceFront(double now, bool canRecline)
+        {
+            AdvanceRest(now, canRecline, true, false, true, true);
+        }
+
+        private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile, bool front = false)
         {
             // Keep the elapsed time on ordinary frames, including high-refresh displays.
             // A stalled render should resume near the last visible pose.
@@ -86,8 +92,8 @@ namespace IslaDesktop
             {
                 if (sideView)
                 {
-                    Gesture = (Gesture + dt / (profile ? SideSeatMotion.BreathSeconds : 3.6)) % 1;
-                    AdvanceAccent(now, dt, drowsy || preview, profile);
+                    Gesture = (Gesture + dt / (profile ? SeatedIdleMotion.BreathSeconds : 3.6)) % 1;
+                    AdvanceAccent(now, dt, drowsy || preview, profile, front);
                     if (profile)
                     {
                         // Ease to the neutral seating drawing before starting
@@ -126,33 +132,41 @@ namespace IslaDesktop
                 if (Recline == 0)
                 {
                     BreathStrength = 1;
+                    nextBlink = null;
                     ScheduleAccent(now);
                 }
             }
         }
 
-        private void AdvanceAccent(double now, double dt, bool finishing, bool profile)
+        private void AdvanceAccent(double now, double dt, bool finishing, bool profile, bool front)
         {
+            if (front && !nextBlink.HasValue) ScheduleBlink(now);
             if (Accent == SeatGesture.None)
             {
-                if (!finishing && now >= nextAccent)
-                    Accent = (SeatGesture)random.Next((int)SeatGesture.Kick, (int)SeatGesture.Tilt + 1);
+                if (finishing) return;
+                if (front && now >= nextBlink) Accent = SeatGesture.Blink;
+                else if (now >= nextAccent)
+                    Accent = front ? (random.Next(2) == 0 ? SeatGesture.Kick : SeatGesture.Nod) :
+                        (SeatGesture)random.Next((int)SeatGesture.Kick, (int)SeatGesture.Tilt + 1);
                 return;
             }
             double duration;
             switch (Accent)
             {
                 case SeatGesture.Blink: duration = .21; break;
-                case SeatGesture.Kick: duration = profile ? SideSeatMotion.KickSeconds : .98; break;
-                case SeatGesture.Nod: duration = profile ? SideSeatMotion.NodSeconds : .69; break;
+                case SeatGesture.Kick: duration = profile ? SeatedIdleMotion.KickSeconds : .98; break;
+                case SeatGesture.Nod: duration = profile ? SeatedIdleMotion.NodSeconds : .69; break;
                 default: duration = 1.08; break;
             }
             AccentProgress += dt / duration;
             if (AccentProgress < 1) return;
+            if (front && Accent == SeatGesture.Blink) ScheduleBlink(now);
+            else ScheduleAccent(now);
             Accent = SeatGesture.None;
             AccentProgress = 0;
-            ScheduleAccent(now);
         }
+
+        private void ScheduleBlink(double now) { nextBlink = now + 3.8 + random.NextDouble() * 3.0; }
     }
 
     internal sealed class ActivityInput : IDisposable
