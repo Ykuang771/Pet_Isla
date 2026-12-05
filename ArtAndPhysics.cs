@@ -102,6 +102,43 @@ namespace IslaDesktop
             return t * t * (3 - 2 * t);
         }
 
+        private static Sprite MatchWalkPalette(Sprite sprite)
+        {
+            var source = new FormatConvertedBitmap(sprite.Image, PixelFormats.Bgra32, null, 0);
+            int stride = source.PixelWidth * 4;
+            var pixels = new byte[stride * source.PixelHeight];
+            source.CopyPixels(pixels, stride, 0);
+            double scale = sprite.Height / source.PixelHeight;
+            double left = MotionFrames.AnchorX - sprite.AnchorX * sprite.Width;
+            double top = MotionFrames.AnchorY - sprite.AnchorY * sprite.Height;
+            for (int y = 0; y < source.PixelHeight; y++)
+            for (int x = 0; x < source.PixelWidth; x++)
+            {
+                int at = y * stride + x * 4;
+                if (pixels[at + 3] == 0) continue;
+                int b = pixels[at], g = pixels[at + 1], r = pixels[at + 2];
+                double px = left + x * scale, py = top + y * scale;
+                double hairArea = Math.Max(ToneRamp((56 - py) / 4), ToneRamp((83 - px) / 6) * ToneRamp((107 - py) / 8));
+                double hair = hairArea * ToneRamp((b - r - 3) / 10.0) *
+                    ToneRamp((b - g - 3) / 10.0) * ToneRamp((r - 82) / 52.0);
+                double cloth = (1 - hairArea) * ToneRamp((16 - Math.Abs(r - g)) / 10.0) *
+                    ToneRamp((b - r + 1) / 9.0) * ToneRamp((r - 122) / 55.0);
+                // Bring the pale walking highlights back to the standing skin palette.
+                // The warm-color mask leaves the red iris and orange piping intact.
+                double skin = ToneRamp((r - 154) / 30.0) * ToneRamp((r - b - 13) / 18.0) *
+                    ToneRamp((g - b - 3) / 7.0) * ToneRamp((54 - (g - b)) / 14.0) *
+                    ToneRamp((59 - (r - g)) / 21.0);
+                double light = ToneRamp((g - 171) / 48.0);
+                pixels[at] = ToneChannel(b, -7 * hair - 6 * cloth - (2 + 17 * light) * skin);
+                pixels[at + 1] = ToneChannel(g, -4 * hair - 7 * cloth - (1 + 15 * light) * skin);
+                pixels[at + 2] = ToneChannel(r, -4 * hair - 5 * cloth - (1 + 7 * light) * skin);
+            }
+            var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
+                PixelFormats.Bgra32, null, pixels, stride);
+            matched.Freeze();
+            return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
+        }
+
         public static Dictionary<Pose, Sprite> Load()
         {
             var art = new Dictionary<Pose, Sprite>();
@@ -114,7 +151,8 @@ namespace IslaDesktop
             // Coordinates relative to each cell of the walk atlas. All eight frames share this support line.
             var gaitOrigin = new Point(225, 431);
             for (int i = 0; i < MotionFrames.Walk.Length; i++)
-                art.Add(MotionFrames.Walk[i], Cut(walk, Cell(walk, 4, 2, i % 4, i / 4), 154, .5, 1, gaitOrigin));
+                art.Add(MotionFrames.Walk[i], MatchWalkPalette(Cut(walk, Cell(walk, 4, 2, i % 4, i / 4),
+                    154, .5, 1, gaitOrigin)));
             art.Add(Pose.Crouch, Cut(poses, Cell(poses, 3, 3, 1, 1), 117, .50, 1));
             art.Add(Pose.Air, Cut(poses, new Int32Rect(836, 410, 418, 385), 103, .60, .98));
             art.Add(Pose.Climb, Cut(poses, Cell(poses, 3, 3, 0, 2), 154, .96, 1));

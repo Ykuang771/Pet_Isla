@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.16.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.17.0")]
 
 namespace IslaDesktop
 {
