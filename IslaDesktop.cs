@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.14.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.15.0")]
 
 namespace IslaDesktop
 {
@@ -1345,10 +1345,12 @@ namespace IslaDesktop
                 observed.Add(rest.Accent);
                 last = rest.Accent;
             }
-            if (blinks < 7 || !observed.Contains(SeatGesture.Kick) || !observed.Contains(SeatGesture.Nod) ||
-                motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Blink, .4) ==
-                    motion.RestingAt(Pose.SitFront, 0, breathingPhase))
-                throw new InvalidDataException("Front sitting must blink independently and retain the other gestures");
+            var frontBreathing = motion.RestingAt(Pose.SitFront, 0, breathingPhase);
+            if (blinks < 7 || !observed.SetEquals(new[] { SeatGesture.None, SeatGesture.Blink }) ||
+                motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Blink, .4) == frontBreathing ||
+                motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Kick, .5) != frontBreathing ||
+                motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Nod, .5) != frontBreathing)
+                throw new InvalidDataException("Front sitting idle must use only breathing and blinking");
         }
 
         private static void VerifyTaskbarLayer()

@@ -41,9 +41,8 @@ namespace IslaDesktop
             for (int i = 1; i < blinks.Length; i++)
                 blinks[i] = ReadBlink(Pixels(blinkCels[front ? 0 : i - 1]), drawing.Rect, scale, i / (double)(blinks.Length - 1));
 
-            int rows = front ? height : movingRows;
-            weights = new Displacement[width * rows];
-            for (int y = 0; y < rows; y++)
+            weights = new Displacement[width * movingRows];
+            for (int y = 0; y < movingRows; y++)
                 for (int x = 0; x < width; x++)
                     weights[y * width + x] = new Displacement(x - Padding, y - Padding, front);
             breaths[0] = still;
@@ -51,6 +50,7 @@ namespace IslaDesktop
 
         public DrawingImage At(double phase, SeatGesture accent, double progress, double breathStrength)
         {
+            if (front && accent != SeatGesture.Blink) accent = SeatGesture.None;
             int step = (int)Math.Round(phase * BreathFrames) % BreathFrames;
             if (accent == SeatGesture.None && breathStrength == 1 && breaths[step] != null)
                 return breaths[step];
@@ -61,7 +61,7 @@ namespace IslaDesktop
             double otherTail = chest * .55 + .225 * (Math.Cos(1.02) - Math.Cos(radians - 1.02)) * breathAmount;
             double tuft = .50 * (Math.Cos(.55) - Math.Cos(radians - .55)) * breathAmount;
             bool nod = accent == SeatGesture.Nod;
-            double head = 0, shoulder = 0, tail = 0, frontKick = 0, kickBias = 0;
+            double head = 0, shoulder = 0, tail = 0;
             byte[] source = neutral;
             switch (accent)
             {
@@ -70,13 +70,7 @@ namespace IslaDesktop
                     double cycle = Math.Min(repeats - 1e-9, progress * repeats);
                     double swing = Math.Sin(Math.PI * (cycle - Math.Floor(cycle)));
                     double amplitude = 1 - .16 * Math.Floor(cycle);
-                    double kick = swing * swing * amplitude;
-                    if (front)
-                    {
-                        frontKick = kick;
-                        kickBias = (int)cycle % 2 == 0 ? -.22 : .22;
-                    }
-                    else source = kicks[(int)Math.Round((kicks.Length - 1) * kick)];
+                    source = kicks[(int)Math.Round((kicks.Length - 1) * swing * swing * amplitude)];
                     break;
                 case SeatGesture.Blink:
                     double close = Motion(progress, .32, .48);
@@ -93,7 +87,7 @@ namespace IslaDesktop
                     tail = -.50 * Motion((progress - .12) / .88, .35, .48);
                     break;
             }
-            bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && frontKick < .0001 && source == neutral;
+            bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && source == neutral;
             if (breathingOnly)
             {
                 if (chest == 0 && trailingHair == 0 && tuft == 0) return still;
@@ -103,21 +97,19 @@ namespace IslaDesktop
             double armShift = shoulder * (nod ? 2.4 : 4.0);
             double armLift = shoulder * (nod ? 2.3 : 3.9);
             double tuftSwing = tuft + .42 * tail;
-            int activeRows = frontKick >= .0001 ? height : movingRows;
-            for (int y = 0; y < activeRows; y++)
+            for (int y = 0; y < movingRows; y++)
             {
                 for (int x = 0; x < width; x++)
                 {
                     int position = y * width + x;
                     Displacement w = weights[position];
-                    if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0 && w.TuftX == 0 && w.Leg == 0) continue;
+                    if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0 && w.TuftX == 0) continue;
                     double arm = nod ? w.NodShoulder : w.Shoulder;
                     double hair = front && w.HairX > 0 ? otherTail : trailingHair;
-                    double leg = frontKick * w.Leg * (1 + kickBias * w.LegSide);
                     double dx = chest * w.BreathX + (9.6 * hair - 3.4 * tail) * w.HairX +
-                        head * w.NodX + armShift * arm * w.ArmX + tuftSwing * w.TuftX + leg * w.LegSide * 1.4;
+                        head * w.NodX + armShift * arm + tuftSwing * w.TuftX;
                     double dy = chest * (-3.1 * w.Shoulder - 1.25 * w.Head) - hair * 3.0 * w.Hair +
-                        head * w.NodY + armLift * arm + tail * 1.4 * w.Hair + tuftSwing * w.TuftY - 8.0 * leg;
+                        head * w.NodY + armLift * arm + tail * 1.4 * w.Hair + tuftSwing * w.TuftY;
                     if (Math.Abs(dx) < .015 && Math.Abs(dy) < .015) continue;
                     CopySample(source, x - dx, y - dy, pixels, position * 4, width, height);
                 }
@@ -130,7 +122,7 @@ namespace IslaDesktop
 
         private struct Displacement
         {
-            public readonly float Head, Shoulder, Hair, HairX, BreathX, NodShoulder, ArmX, NodX, NodY, TuftX, TuftY, Leg, LegSide;
+            public readonly float Head, Shoulder, Hair, HairX, BreathX, NodShoulder, NodX, NodY, TuftX, TuftY;
             public Displacement(int x, int y, bool front)
             {
                 if (front)
@@ -138,20 +130,15 @@ namespace IslaDesktop
                     // Hair and sleeves lie on opposite sides of the arm edge.
                     // The weights reach zero before the wrists and knees.
                     double fromCentre = Math.Abs(x - 88);
-                    ArmX = x < 88 ? -1 : 1;
                     Head = (float)(Ease((90 - y) / 22d) * Ease((57 - fromCentre) / 18d));
                     Shoulder = (float)(Ease((163 - y) / 53d) * Ease((y - 66) / 24d) * Ease((44 - fromCentre) / 18d));
                     Hair = (float)(Ease((y - 55) / 91d) * Ease((fromCentre - 33) / 23d) * Ease((203 - y) / 19d));
-                    HairX = Hair * ArmX;
+                    HairX = x < 88 ? -Hair : Hair;
                     BreathX = 0;
-                    NodShoulder = (float)(Shoulder * Ease((fromCentre - 17) / 15d));
-                    NodX = (float)(Head * (88 - x) * .016);
-                    NodY = (float)(Head * (3.2 + 1.5 * Ease((y - 28) / 49d)));
+                    NodShoulder = NodX = NodY = 0;
                     double frontTuft = Ease((13 - y) / 11d) * Ease((x - 84) / 12d) * Ease((124 - x) / 9d);
                     TuftX = (float)(3.4 * frontTuft);
                     TuftY = (float)(3.4 * frontTuft * Ease((x - 92) / 16d));
-                    Leg = (float)(Ease((y - 196) / 64d) * Ease((46 - fromCentre) / 16d));
-                    LegSide = (float)(2 * Ease((x - 81) / 15d) - 1);
                     return;
                 }
                 // The palm and hip are outside the moving area. The upper arm
@@ -162,8 +149,6 @@ namespace IslaDesktop
                 Hair = (float)(Ease((y - 59) / 91d) * Ease((79 - x) / 39d) * Ease((191 - y) / 15d));
                 HairX = -Hair;
                 BreathX = 1.25f * Shoulder + .42f * Head;
-                ArmX = 1;
-                Leg = LegSide = 0;
                 // The delayed nod reaches the shoulder and arm, tapering out
                 // before the front of the jacket.
                 NodShoulder = (float)(Shoulder * Ease((105 - x) / 22d));

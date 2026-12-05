@@ -145,9 +145,8 @@ namespace IslaDesktop
             {
                 if (finishing) return;
                 if (front && now >= nextBlink) Accent = SeatGesture.Blink;
-                else if (now >= nextAccent)
-                    Accent = front ? (random.Next(2) == 0 ? SeatGesture.Kick : SeatGesture.Nod) :
-                        (SeatGesture)random.Next((int)SeatGesture.Kick, (int)SeatGesture.Tilt + 1);
+                else if (!front && now >= nextAccent)
+                    Accent = (SeatGesture)random.Next((int)SeatGesture.Kick, (int)SeatGesture.Tilt + 1);
                 return;
             }
             double duration;
