@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.15.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.16.0")]
 
 namespace IslaDesktop
 {
@@ -528,6 +528,23 @@ namespace IslaDesktop
                     throw new InvalidDataException("Preview and wake input must keep the current seat angle");
             }
 
+            StartReaction(Activity.Idle);
+            DrawStandingIdle(.20);
+            var standingNeutral = character.Source;
+            DrawStandingIdle(1.60);
+            if (standingNeutral != motion.FloorRestingAt(0) || character.Source == standingNeutral ||
+                Canvas.GetTop(character) != 0)
+                throw new InvalidDataException("Standing breathing must leave the floor anchor fixed");
+            DrawStandingIdle(3.48);
+            if (character.Source != motion.StandingAt(3.28, 1))
+                throw new InvalidDataException("Standing breathing and blinking must play together");
+            DrawStandingIdle(19);
+            if (idleStage.Visibility != Visibility.Collapsed)
+                throw new InvalidDataException("Standing idle must not start a stage performance");
+            DrawStandingIdle(4.17);
+            if (character.Source != standingNeutral)
+                throw new InvalidDataException("Standing breath must return to the floor rest entry frame");
+
             foreach (IdlePerformance scene in Enum.GetValues(typeof(IdlePerformance)))
             {
                 PreviewPerformance(scene);
@@ -867,25 +884,18 @@ namespace IslaDesktop
                 Draw(Pose.Idle, 0, 0);
                 return;
             }
-            double cycle = (time - .20) % 34;
-            var scene = previewPerformance ?? ((int)((time - .20) / 34) % 2 == 0 ? IdlePerformance.Tea : IdlePerformance.Letter);
-            double sceneTime = previewPerformance.HasValue ? time - .20 : cycle - 18;
-            if (sceneTime >= 0 && sceneTime < IdleStage.Duration(scene))
-            {
-                DrawPerformance(scene, sceneTime);
-                return;
-            }
-            idleStage.Clear();
+            double standingTime = time - .20;
             if (previewPerformance.HasValue)
             {
-                StartReaction(Activity.Idle);
+                var scene = previewPerformance.Value;
+                if (standingTime < IdleStage.Duration(scene)) DrawPerformance(scene, standingTime);
+                else StartReaction(Activity.Idle);
                 return;
             }
-            double blink = cycle - (cycle < 6 ? 3.2 : cycle < 14 ? 10.6 : cycle < 18 ? 16.9 : 30.4);
-            if (blink >= 0 && blink < .18)
-                Draw(Pose.Idle, Pose.IdleBlink, Gesture(blink, .065, .025, .09), 0, 0);
-            else
-                Draw(Pose.Idle, 0, 0);
+            double cycle = standingTime % 24;
+            double blink = cycle - (cycle < 6 ? 3.2 : cycle < 14 ? 10.6 : cycle < 19 ? 16.9 : 21.7);
+            double eyes = blink >= 0 && blink < .18 ? Gesture(blink, .065, .025, .09) : 0;
+            Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.StandingAt(standingTime, eyes));
         }
 
         private void PreviewPerformance(IdlePerformance scene)
@@ -1202,7 +1212,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; idle scenes; reversible seated motion and input filtering; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }

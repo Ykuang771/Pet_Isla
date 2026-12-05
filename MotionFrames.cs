@@ -20,6 +20,11 @@ namespace IslaDesktop
         public static readonly Pose[] SeatPoses = { Pose.Sit, Pose.SitFront, Pose.SitSide };
         private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
         private const int WalkFrames = 64;
+        private const int StandingFrames = 120;
+        private const double StandingPeriod = 4, StandingEyeBoundary = 52;
+        private const double NearEyeX = 90.05, NearEyeY = 47.25, FarEyeX = 97.4, FarEyeY = 47.0;
+        private readonly DrawingImage[] standing = new DrawingImage[StandingFrames];
+        private readonly DrawingImage[,] standingBlinks = new DrawingImage[StandingFrames, Steps];
         private readonly BitmapSource[] walkHair = new BitmapSource[WalkFrames];
         private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
         private BitmapSource neutralHair;
@@ -116,6 +121,33 @@ namespace IslaDesktop
             if (transitions.TryGetValue(Key(a, b), out frames)) return frames[frame - 1];
             if (transitions.TryGetValue(Key(b, a), out frames)) return frames[Steps - frame - 1];
             throw new InvalidDataException("Missing motion " + Key(a, b));
+        }
+
+        public DrawingImage StandingAt(double time, double blink)
+        {
+            double phase = Math.Max(0, time) % StandingPeriod;
+            int frame = (int)(phase * StandingFrames / StandingPeriod);
+            var body = standing[frame] ?? stills[Pose.Idle];
+            int eye = (int)Math.Round(blink * Steps);
+            if (eye == 0) return body;
+            var eyes = At(Pose.Idle, Pose.IdleBlink, blink);
+            var result = standingBlinks[frame, eye - 1];
+            if (result != null) return result;
+            var drawing = new DrawingGroup();
+            using (var dc = drawing.Open())
+            {
+                var canvas = new Rect(0, 0, Width, Height);
+                dc.PushClip(new RectangleGeometry(new Rect(0, 0, Width, StandingEyeBoundary)));
+                dc.DrawImage(eyes, canvas);
+                dc.Pop();
+                dc.PushClip(new RectangleGeometry(new Rect(0, StandingEyeBoundary, Width, Height - StandingEyeBoundary)));
+                dc.DrawImage(body, canvas);
+                dc.Pop();
+            }
+            result = new DrawingImage(drawing);
+            result.Freeze();
+            standingBlinks[frame, eye - 1] = result;
+            return result;
         }
 
         public Rect SeatedBounds(Pose pose = Pose.Sit)
@@ -244,6 +276,7 @@ namespace IslaDesktop
             var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));
             var reduced = art.ToDictionary(item => item.Key, item => Raster(item.Value, 1));
             var idlePixels = Raster(art[Pose.Idle], IdleDensity);
+            MatchStandingIrises(idlePixels);
             using (var file = File.Create(path))
             using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
             {
@@ -256,6 +289,23 @@ namespace IslaDesktop
                     WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)WalkFrames, 1), WalkCycle.HairBounds);
                 foreach (var pose in IdleGestures)
                     Write(zip, pose.ToString(), IdleGesture(idlePixels, pose, 1), IdleDensity);
+                Rect standingCrop = SpriteBounds(art[Pose.Idle]);
+                byte[] inhalePixels;
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("StandingInhale.png"))
+                {
+                    var inhale = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    inhalePixels = Raster(inhale, standingCrop, IdleDensity);
+                }
+                standingCrop.Inflate(5, 0);
+                for (int frame = 0; frame < StandingFrames; frame++)
+                {
+                    double time = frame * StandingPeriod / StandingFrames;
+                    double chest = StandingBreath(time);
+                    double hair = StandingBreath(time - .30);
+                    if (frame == 0 || chest > 0 || hair > 0)
+                        Write(zip, "standing/" + frame, frame == 0 ? idlePixels :
+                            StandingBreathPixels(idlePixels, inhalePixels, chest, hair), IdleDensity, standingCrop);
+                }
                 foreach (var clip in seated)
                 {
                     for (int i = 0; i < clip.Value.Length; i++)
@@ -325,17 +375,28 @@ namespace IslaDesktop
             return image;
         }
 
-        private static void Write(ZipArchive zip, string name, byte[] pixels, int density = Density)
+        private static void Write(ZipArchive zip, string name, byte[] pixels, int density = Density, Rect? crop = null)
         {
             int width = Width * density, height = Height * density;
             int left = width, right = 0, top = height, bottom = 0;
-            for (int y = 0; y < height; y++)
-                for (int x = 0; x < width; x++)
-                {
-                    if (pixels[(y * width + x) * 4 + 3] <= 3) continue;
-                    left = Math.Min(left, x); right = Math.Max(right, x + 1);
-                    top = Math.Min(top, y); bottom = Math.Max(bottom, y + 1);
-                }
+            if (crop.HasValue)
+            {
+                Rect bounds = crop.Value;
+                left = Math.Max(0, (int)Math.Floor(bounds.Left * density));
+                right = Math.Min(width, (int)Math.Ceiling(bounds.Right * density));
+                top = Math.Max(0, (int)Math.Floor(bounds.Top * density));
+                bottom = Math.Min(height, (int)Math.Ceiling(bounds.Bottom * density));
+            }
+            else
+            {
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                    {
+                        if (pixels[(y * width + x) * 4 + 3] <= 3) continue;
+                        left = Math.Min(left, x); right = Math.Max(right, x + 1);
+                        top = Math.Min(top, y); bottom = Math.Max(bottom, y + 1);
+                    }
+            }
             if (right <= left || bottom <= top) throw new InvalidDataException("Empty frame " + name);
             using (var writer = new BinaryWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open()))
             {
@@ -388,7 +449,7 @@ namespace IslaDesktop
                     }
                     byte[] pixels;
                     string[] parts = entry.FullName.Split('/');
-                    int density = parts[0] == "IdleBlink" || parts[0] == "IdleLook" ||
+                    int density = parts[0] == "standing" || parts[0] == "IdleBlink" || parts[0] == "IdleLook" ||
                         parts[0] == "Idle-IdleBlink" || parts[0] == "Idle-IdleLook" ? IdleDensity : Density;
                     int x, y, width, height;
                     using (var data = new BinaryReader(entry.Open()))
@@ -402,7 +463,8 @@ namespace IslaDesktop
                     var bitmap = BitmapSource.Create(width, height, 96 * density, 96 * density, PixelFormats.Pbgra32, null, pixels, width * 4);
                     bitmap.Freeze();
                     var image = Drawing(bitmap, new Rect(x / (double)density, y / (double)density, bitmap.Width, bitmap.Height));
-                    if (parts.Length == 1) bank.stills.Add((Pose)Enum.Parse(typeof(Pose), parts[0]), image);
+                    if (parts[0] == "standing") bank.standing[int.Parse(parts[1])] = image;
+                    else if (parts.Length == 1) bank.stills.Add((Pose)Enum.Parse(typeof(Pose), parts[0]), image);
                     else
                     {
                         DrawingImage[] frames;
@@ -411,6 +473,8 @@ namespace IslaDesktop
                         frames[Int32.Parse(parts[1]) - 1] = image;
                     }
                 }
+            bank.stills[Pose.Idle] = bank.standing[0];
+            bank.standing[0] = null;
             var contact = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Contact].Drawing).Children[1];
             var recoil = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Recoil].Drawing).Children[1];
             bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, (BitmapSource)recoil.ImageSource, recoil.Rect);
@@ -427,10 +491,15 @@ namespace IslaDesktop
 
         private static byte[] Raster(Sprite sprite, int density)
         {
+            return Raster(sprite.Image, SpriteBounds(sprite), density);
+        }
+
+        private static byte[] Raster(BitmapSource image, Rect bounds, int density)
+        {
             var drawing = new DrawingVisual();
             RenderOptions.SetBitmapScalingMode(drawing, BitmapScalingMode.HighQuality);
             using (var dc = drawing.RenderOpen())
-                dc.DrawImage(sprite.Image, SpriteBounds(sprite));
+                dc.DrawImage(image, bounds);
             var raster = new RenderTargetBitmap(Width * density, Height * density, 96 * density, 96 * density, PixelFormats.Pbgra32);
             raster.Render(drawing);
             var pixels = new byte[Width * Height * density * density * 4];
@@ -467,6 +536,73 @@ namespace IslaDesktop
             return frame;
         }
 
+        private static double StandingBreath(double time)
+        {
+            if (time < 0 || time >= 3.6) return 0;
+            return Ease(time / 1.35) * Ease((3.6 - time) / 2.05);
+        }
+
+        private static void MatchStandingIrises(byte[] pixels)
+        {
+            const int width = Width * IdleDensity;
+            for (int y = 45 * IdleDensity; y < 50 * IdleDensity; y++)
+            for (int x = 88 * IdleDensity; x < 100 * IdleDensity; x++)
+            {
+                double dx = x / (double)IdleDensity, dy = y / (double)IdleDensity;
+                double near = IrisOutline(dx, dy, NearEyeX, NearEyeY, 1.5);
+                double far = IrisOutline(dx, dy, FarEyeX, FarEyeY, 1.3);
+                int offset = (y * width + x) * 4;
+                int blue = pixels[offset], green = pixels[offset + 1], red = pixels[offset + 2];
+                double tint = Math.Max(near, far) * Ease((red - green - 10) / 35.0) *
+                    Ease((green - blue - 3) / 12.0);
+                pixels[offset + 1] = (byte)Math.Max(0, green - Math.Round((.55 * (green - blue) + 14) * tint));
+                pixels[offset] = (byte)Math.Min(pixels[offset + 3], blue + Math.Round(.42 * (red - green) * tint));
+            }
+        }
+
+        private static double IrisOutline(double x, double y, double centerX, double centerY, double radius)
+        {
+            double dx = (x - centerX) / radius, dy = (y - centerY) / 1.65;
+            return Ease((1 - dx * dx - dy * dy) * 2.3);
+        }
+
+        private static byte[] StandingBreathPixels(byte[] idle, byte[] inhale, double chest, double hair)
+        {
+            var frame = (byte[])idle.Clone();
+            var pixel = new double[4];
+            var painted = new double[4];
+            const int width = Width * IdleDensity, height = Height * IdleDensity;
+            for (int y = (int)StandingEyeBoundary * IdleDensity; y < 125 * IdleDensity; y++)
+            for (int x = 46 * IdleDensity; x < 122 * IdleDensity; x++)
+            {
+                double dx = x / (double)IdleDensity, dy = y / (double)IdleDensity;
+                double jacket = Ease((dy - StandingEyeBoundary) / 11) * Ease((125 - dy) / 14) *
+                    Ease((dx - 68) / 13) * Ease((114 - dx) / 10);
+                double lift = jacket * (.85 + .55 * Ease((93 - dy) / 24));
+                double tip = Ease((dy - 56) / 25) * Ease((117 - dy) / 15);
+                double leftTail = Ease((78 - dx) / 14) * tip;
+                double rightTail = Ease((dx - 103) / 10) * tip;
+                double sx = dx + hair * (2.1 * leftTail - 1.8 * rightTail);
+                double sy = dy + lift * chest + hair * (1.75 * leftTail + 1.34 * rightTail);
+                Sample(idle, sx * IdleDensity, sy * IdleDensity, pixel, width, height);
+
+                // Register the painted folds to the moving jacket before mixing them.
+                // Feather inside the coat so the old face, arms, and hem contour stay crisp.
+                double paintMix = .12 * chest * Ease((dx - 82) / 5) * Ease((105 - dx) / 4) *
+                    Ease((dy - 61) / 9) * Ease((110 - dy) / 9);
+                if (paintMix > 0)
+                {
+                    double paintedY = sy - 3.15;
+                    Sample(inhale, sx * IdleDensity, paintedY * IdleDensity, painted, width, height);
+                    if (painted[3] > 245 && pixel[3] > 245)
+                        for (int c = 0; c < 3; c++) pixel[c] += (painted[c] - pixel[c]) * paintMix;
+                }
+                int at = (y * width + x) * 4;
+                for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
+            }
+            return frame;
+        }
+
         private static byte[] IdleGesture(byte[] idle, Pose pose, double amount)
         {
             var frame = new byte[idle.Length];
@@ -481,8 +617,8 @@ namespace IslaDesktop
                     switch (pose)
                     {
                         case Pose.IdleBlink:
-                            sy += BlinkOffset(dx, dy, 93, 42.6, 4.1) * amount;
-                            sy += BlinkOffset(dx, dy, 101, 42.1, 2.9) * amount;
+                            sy += BlinkOffset(dx, dy, NearEyeX, NearEyeY, 2.2) * amount;
+                            sy += BlinkOffset(dx, dy, FarEyeX, FarEyeY, 1.75) * amount;
                             break;
                         case Pose.IdleLook:
                             sx += (2.2 + (dy - 44) * .065) * head * amount;
@@ -500,7 +636,7 @@ namespace IslaDesktop
         {
             double vertical = y - centerY;
             return vertical * 2.2 * Ease(1 - Math.Abs(x - centerX) / (radius + 1.8)) *
-                Ease(1 - Math.Abs(vertical) / 4.1);
+                Ease(1 - Math.Abs(vertical) / 3.0);
         }
 
         private static double Ease(double value)

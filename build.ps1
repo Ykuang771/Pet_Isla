@@ -14,6 +14,7 @@ try {
     $walkRedraw = Join-Path $PSScriptRoot 'art\walk-redraw.png'
     $seatCels = Join-Path $PSScriptRoot 'art\seat-cels.png'
     $seatManifest = Join-Path $PSScriptRoot 'art\seat-cels.csv'
+    $standingInhale = Join-Path $PSScriptRoot 'art\standing-inhale-redraw.png'
     $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
         '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
@@ -22,7 +23,7 @@ try {
     $sources = @('ArtAndPhysics.cs', 'IdleStage.cs', 'IslaDesktop.cs', 'MotionFrames.cs', 'Planner.cs',
         'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
-    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" @sources
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$standingInhale,StandingInhale.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
     $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) {
