@@ -10,52 +10,60 @@ namespace IslaDesktop
         public const double BreathSeconds = 4.8, KickSeconds = 2.8, NodSeconds = 1.05;
         private const int Padding = 12, BreathFrames = 144;
         private readonly DrawingImage still;
-        private readonly DrawingImage[] breaths = new DrawingImage[BreathFrames];
+        private readonly DrawingImage[] breaths;
         private readonly byte[][] kicks, blinks;
         private readonly byte[] neutral;
         private readonly int width, height, stride, movingRows;
-        private readonly bool front;
+        private readonly bool front, quarter;
         private readonly Displacement[] weights;
         private static readonly float[,] CubicWeights = MakeCubicWeights();
         public readonly Rect Bounds;
 
-        public SeatedIdleMotion(DrawingImage still, DrawingImage[] kickCels, DrawingImage[] blinkCels, bool front = false)
+        public SeatedIdleMotion(Pose pose, DrawingImage still, DrawingImage[] kickCels, DrawingImage[] blinkCels)
         {
             this.still = still;
-            this.front = front;
+            front = pose == Pose.SitFront;
+            quarter = pose == Pose.Sit;
+            // A 3.6-second half-side cycle gets one exposure per 60 Hz tick.
+            breaths = new DrawingImage[quarter ? 216 : BreathFrames];
             var drawing = Pixels(still);
             var source = (BitmapSource)drawing.ImageSource;
             double scale = drawing.Rect.Width / source.PixelWidth;
             width = (front ? source.PixelWidth : ((BitmapSource)Pixels(kickCels[0]).ImageSource).PixelWidth) + Padding * 2;
             height = source.PixelHeight + Padding * 2;
             stride = width * 4;
-            movingRows = (front ? 203 : 191) + Padding;
+            movingRows = (front || quarter ? 203 : 191) + Padding;
             Bounds = new Rect(drawing.Rect.X - Padding * scale, drawing.Rect.Y - Padding * scale, width * scale, height * scale);
 
             neutral = ReadCel(drawing);
             kicks = new byte[kickCels.Length + 1][];
             kicks[0] = neutral;
-            for (int i = 0; i < kickCels.Length; i++) kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
-            blinks = new byte[front ? 7 : blinkCels.Length + 1][];
+            for (int i = 0; i < kickCels.Length; i++)
+            {
+                kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
+                if (quarter) KeepFarHand(kicks[i + 1]);
+            }
+            bool bothEyes = front || quarter;
+            blinks = new byte[bothEyes ? 7 : blinkCels.Length + 1][];
             blinks[0] = neutral;
             for (int i = 1; i < blinks.Length; i++)
-                blinks[i] = ReadBlink(Pixels(blinkCels[front ? 0 : i - 1]), drawing.Rect, scale, i / (double)(blinks.Length - 1));
+                blinks[i] = ReadBlink(Pixels(blinkCels[bothEyes ? 0 : i - 1]), drawing.Rect, scale, i / (double)(blinks.Length - 1));
 
             weights = new Displacement[width * movingRows];
             for (int y = 0; y < movingRows; y++)
                 for (int x = 0; x < width; x++)
-                    weights[y * width + x] = new Displacement(x - Padding, y - Padding, front);
+                    weights[y * width + x] = new Displacement(x - Padding, y - Padding, pose);
             breaths[0] = still;
         }
 
         public DrawingImage At(double phase, SeatGesture accent, double progress, double breathStrength)
         {
             if (front && accent != SeatGesture.Blink) accent = SeatGesture.None;
-            int step = (int)Math.Round(phase * BreathFrames) % BreathFrames;
+            int step = (int)Math.Round(phase * breaths.Length) % breaths.Length;
             if (accent == SeatGesture.None && breathStrength == 1 && breaths[step] != null)
                 return breaths[step];
             double breathAmount = Ease(breathStrength);
-            double radians = 2 * Math.PI * step / BreathFrames;
+            double radians = 2 * Math.PI * step / breaths.Length;
             double chest = (.5 - .5 * Math.Cos(radians)) * breathAmount;
             double trailingHair = chest * .55 + .225 * (Math.Cos(.82) - Math.Cos(radians - .82)) * breathAmount;
             double otherTail = chest * .55 + .225 * (Math.Cos(1.02) - Math.Cos(radians - 1.02)) * breathAmount;
@@ -96,7 +104,11 @@ namespace IslaDesktop
             var pixels = (byte[])source.Clone();
             double armShift = shoulder * (nod ? 2.4 : 4.0);
             double armLift = shoulder * (nod ? 2.3 : 3.9);
-            double tuftSwing = tuft + .42 * tail;
+            double hairEnvelope = quarter ? .18 + .82 * chest : 1;
+            double tuftSwing = tuft * hairEnvelope + .42 * tail;
+            double breathing = quarter ? .20 * chest : chest;
+            double hairSwing = quarter ? 4.9 * hairEnvelope : 9.6;
+            double hairLift = quarter ? 1.25 * hairEnvelope : 3.0;
             for (int y = 0; y < movingRows; y++)
             {
                 for (int x = 0; x < width; x++)
@@ -105,10 +117,10 @@ namespace IslaDesktop
                     Displacement w = weights[position];
                     if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0 && w.TuftX == 0) continue;
                     double arm = nod ? w.NodShoulder : w.Shoulder;
-                    double hair = front && w.HairX > 0 ? otherTail : trailingHair;
-                    double dx = chest * w.BreathX + (9.6 * hair - 3.4 * tail) * w.HairX +
+                    double hair = w.HairX > 0 ? otherTail : trailingHair;
+                    double dx = breathing * w.BreathX + (hairSwing * hair - 3.4 * tail) * w.HairX +
                         head * w.NodX + armShift * arm + tuftSwing * w.TuftX;
-                    double dy = chest * (-3.1 * w.Shoulder - 1.25 * w.Head) - hair * 3.0 * w.Hair +
+                    double dy = breathing * (-3.1 * w.Shoulder - 1.25 * w.Head) - hair * hairLift * w.Hair +
                         head * w.NodY + armLift * arm + tail * 1.4 * w.Hair + tuftSwing * w.TuftY;
                     if (Math.Abs(dx) < .015 && Math.Abs(dy) < .015) continue;
                     CopySample(source, x - dx, y - dy, pixels, position * 4, width, height);
@@ -123,9 +135,9 @@ namespace IslaDesktop
         private struct Displacement
         {
             public readonly float Head, Shoulder, Hair, HairX, BreathX, NodShoulder, NodX, NodY, TuftX, TuftY;
-            public Displacement(int x, int y, bool front)
+            public Displacement(int x, int y, Pose pose)
             {
-                if (front)
+                if (pose == Pose.SitFront)
                 {
                     // Hair and sleeves lie on opposite sides of the arm edge.
                     // The weights reach zero before the wrists and knees.
@@ -139,6 +151,26 @@ namespace IslaDesktop
                     double frontTuft = Ease((13 - y) / 11d) * Ease((x - 84) / 12d) * Ease((124 - x) / 9d);
                     TuftX = (float)(3.4 * frontTuft);
                     TuftY = (float)(3.4 * frontTuft * Ease((x - 92) / 16d));
+                    return;
+                }
+                if (pose == Pose.Sit)
+                {
+                    Head = (float)(Ease((90 - y) / 24d) * Ease((x - 52) / 34d));
+                    Shoulder = (float)(Ease((178 - y) / 57d) * Ease((x - 55) / 24d) * Ease((y - 70) / 24d) *
+                        Ease((137 - x) / 18d));
+                    // In this drawing most of the volume sits behind the near
+                    // shoulder, with a shorter lock visible on the other side.
+                    double nearHair = Ease((y - 56) / 100d) * Ease((68 - x) / 37d) * Ease((192 - y) / 16d);
+                    double farHair = .55 * Ease((y - 67) / 72d) * Ease((x - 122) / 19d) * Ease((178 - y) / 25d);
+                    Hair = (float)(nearHair + farHair);
+                    HairX = (float)(farHair - nearHair);
+                    BreathX = .4f * Shoulder + .18f * Head;
+                    NodShoulder = (float)(Shoulder * Ease((92 - x) / 19d));
+                    NodX = (float)(Head * ((79 - y) * .076 - .60));
+                    NodY = (float)(Head * ((x - 102) * .076 + 1.75));
+                    double quarterTuft = Ease((15 - y) / 11d) * Ease((x - 99) / 12d) * Ease((131 - x) / 9d);
+                    TuftX = (float)(2.7 * quarterTuft);
+                    TuftY = (float)(2.75 * quarterTuft * Ease((x - 105) / 15d));
                     return;
                 }
                 // The palm and hip are outside the moving area. The upper arm
@@ -185,6 +217,20 @@ namespace IslaDesktop
             return pixels;
         }
 
+        private void KeepFarHand(byte[] kick)
+        {
+            // The original kick cels pull at the hand behind the knees.
+            // Restore that part of the still and taper into the moving legs.
+            for (int y = 180; y <= 202; y++)
+                for (int x = 150; x <= 179; x++)
+                {
+                    double keep = Ease((x - 150) / 7d) * Ease((202 - y) / 6d);
+                    int at = ((y + Padding) * width + x + Padding) * 4;
+                    for (int channel = 0; channel < 4; channel++)
+                        kick[at + channel] = (byte)Math.Round(kick[at + channel] * (1 - keep) + neutral[at + channel] * keep);
+                }
+        }
+
         private byte[] ReadBlink(ImageDrawing drawing, Rect original, double scale, double closure)
         {
             // Reuse the painted eyelid exposures at the original eye, leaving
@@ -197,7 +243,8 @@ namespace IslaDesktop
             var pixels = (byte[])neutral.Clone();
             var hit = new byte[4];
             var eyeBoxes = front ? new[] { new Int32Rect(64, 47, 26, 22), new Int32Rect(91, 47, 23, 22) } :
-                new[] { new Int32Rect(96, 40, 26, 24) };
+                quarter ? new[] { new Int32Rect(90, 45, 21, 19), new Int32Rect(112, 46, 15, 18) } :
+                    new[] { new Int32Rect(96, 40, 26, 24) };
             foreach (var box in eyeBoxes)
             for (int y = box.Y; y < box.Y + box.Height; y++)
                 for (int x = box.X; x < box.X + box.Width; x++)
@@ -205,10 +252,10 @@ namespace IslaDesktop
                     double mask = Ease(Math.Min(x - box.X, box.X + box.Width - 1 - x) / 5d) *
                         Ease(Math.Min(y - box.Y, box.Y + box.Height - 1 - y) / 5d);
                     int at = ((y + Padding) * width + x + Padding) * 4;
-                    if (front && closure < 1)
+                    if ((front || quarter) && closure < 1)
                     {
                         double edge = Ease(Math.Min(x - box.X, box.X + box.Width - 1 - x) / 6d);
-                        CopySample(neutral, x + Padding, FrontEyelidY(y, closure * edge) + Padding, hit, 0, width, height);
+                        CopySample(neutral, x + Padding, EyelidY(y, closure * edge, quarter) + Padding, hit, 0, width, height);
                     }
                     else
                     {
@@ -225,13 +272,14 @@ namespace IslaDesktop
             return pixels;
         }
 
-        private static double FrontEyelidY(int y, double closure)
+        private static double EyelidY(int y, double closure, bool quarter)
         {
             // Inverse-sample one eye drawing with the lids moving inward.
             // The brow and cheek stay fixed at the ends of the mapping.
-            const double brow = 49, top = 54, bottom = 65, cheek = 68;
-            double upperLid = top + 5.6 * closure;
-            double lowerLid = bottom - 4.5 * closure;
+            double brow = quarter ? 46 : 49, top = quarter ? 51 : 54;
+            double bottom = quarter ? 60 : 65, cheek = quarter ? 63 : 68;
+            double upperLid = top + (quarter ? 4.4 : 5.6) * closure;
+            double lowerLid = bottom - (quarter ? 3.5 : 4.5) * closure;
             if (y <= brow || y >= cheek) return y;
             if (y <= upperLid) return brow + (y - brow) * (top - brow) / (upperLid - brow);
             if (y >= lowerLid) return cheek - (cheek - y) * (cheek - bottom) / (cheek - lowerLid);

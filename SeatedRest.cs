@@ -70,12 +70,18 @@ namespace IslaDesktop
             AdvanceRest(now, canRecline, true, false, true);
         }
 
+        public void AdvanceQuarter(double now, bool canRecline)
+        {
+            AdvanceRest(now, canRecline, true, false, true, breathSeconds: 3.6);
+        }
+
         public void AdvanceFront(double now, bool canRecline)
         {
             AdvanceRest(now, canRecline, true, false, true, true);
         }
 
-        private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile, bool front = false)
+        private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile, bool front = false,
+            double breathSeconds = SeatedIdleMotion.BreathSeconds)
         {
             // Keep the elapsed time on ordinary frames, including high-refresh displays.
             // A stalled render should resume near the last visible pose.
@@ -92,7 +98,7 @@ namespace IslaDesktop
             {
                 if (sideView)
                 {
-                    Gesture = (Gesture + dt / (profile ? SeatedIdleMotion.BreathSeconds : 3.6)) % 1;
+                    Gesture = (Gesture + dt / (profile ? breathSeconds : 3.6)) % 1;
                     AdvanceAccent(now, dt, drowsy || preview, profile, front);
                     if (profile)
                     {

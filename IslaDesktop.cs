@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.17.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.18.0")]
 
 namespace IslaDesktop
 {
@@ -670,7 +670,7 @@ namespace IslaDesktop
             bool canRecline = activityInput != null && activityInput.Registered;
             if (front) seatedRest.AdvanceFront(time, canRecline);
             else if (seatPose == Pose.SitSide) seatedRest.AdvanceProfile(time, canRecline);
-            else seatedRest.Advance(time, canRecline, true);
+            else seatedRest.AdvanceQuarter(time, canRecline);
             Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
                 front ? (bool?)false : null);
         }
