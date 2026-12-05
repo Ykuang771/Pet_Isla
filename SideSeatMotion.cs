@@ -1,0 +1,228 @@
+using System;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace IslaDesktop
+{
+    internal sealed class SideSeatMotion
+    {
+        public const double BreathSeconds = 4.8, KickSeconds = 2.8, NodSeconds = 1.05;
+        private const int Padding = 8, BreathFrames = 144;
+        private readonly DrawingImage still;
+        private readonly DrawingImage[] breaths = new DrawingImage[BreathFrames];
+        private readonly byte[][] kicks, blinks;
+        private readonly byte[] neutral;
+        private readonly int width, height, stride, movingRows;
+        private readonly Displacement[] weights;
+        private static readonly float[,] CubicWeights = MakeCubicWeights();
+        public readonly Rect Bounds;
+
+        public SideSeatMotion(DrawingImage still, DrawingImage[] kickCels, DrawingImage[] blinkCels)
+        {
+            this.still = still;
+            var drawing = Pixels(still);
+            var source = (BitmapSource)drawing.ImageSource;
+            double scale = drawing.Rect.Width / source.PixelWidth;
+            width = ((BitmapSource)Pixels(kickCels[0]).ImageSource).PixelWidth + Padding * 2;
+            height = source.PixelHeight + Padding * 2;
+            stride = width * 4;
+            movingRows = 191 + Padding;
+            Bounds = new Rect(drawing.Rect.X - Padding * scale, drawing.Rect.Y - Padding * scale, width * scale, height * scale);
+
+            neutral = ReadCel(drawing);
+            kicks = new byte[kickCels.Length + 1][];
+            kicks[0] = neutral;
+            for (int i = 0; i < kickCels.Length; i++) kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
+            blinks = new byte[blinkCels.Length + 1][];
+            blinks[0] = neutral;
+            for (int i = 0; i < blinkCels.Length; i++) blinks[i + 1] = ReadBlink(Pixels(blinkCels[i]), drawing.Rect, scale);
+
+            weights = new Displacement[width * movingRows];
+            for (int y = 0; y < movingRows; y++)
+                for (int x = 0; x < width; x++)
+                    weights[y * width + x] = new Displacement(x - Padding, y - Padding);
+            breaths[0] = still;
+        }
+
+        public DrawingImage At(double phase, SeatGesture accent, double progress, double breathStrength)
+        {
+            int step = (int)Math.Round(phase * BreathFrames) % BreathFrames;
+            if (accent == SeatGesture.None && breathStrength == 1 && breaths[step] != null)
+                return breaths[step];
+            double breathAmount = Ease(breathStrength);
+            double radians = 2 * Math.PI * step / BreathFrames;
+            double chest = (.5 - .5 * Math.Cos(radians)) * breathAmount;
+            double trailingHair = chest * .55 + .225 * (Math.Cos(.82) - Math.Cos(radians - .82)) * breathAmount;
+            double head = 0, shoulder = 0, tail = 0;
+            byte[] source = neutral;
+            switch (accent)
+            {
+                case SeatGesture.Kick:
+                    const int repeats = 3;
+                    double cycle = Math.Min(repeats - 1e-9, progress * repeats);
+                    double swing = Math.Sin(Math.PI * (cycle - Math.Floor(cycle)));
+                    double amplitude = 1 - .16 * Math.Floor(cycle);
+                    source = kicks[(int)Math.Round((kicks.Length - 1) * swing * swing * amplitude)];
+                    break;
+                case SeatGesture.Blink:
+                    double close = Motion(progress, .32, .48);
+                    source = blinks[(int)Math.Round((blinks.Length - 1) * close)];
+                    break;
+                case SeatGesture.Nod:
+                    head = Motion(progress, .38, .53);
+                    shoulder = .85 * Motion((progress - .08) / .92, .38, .50);
+                    tail = .8 * Motion((progress - .14) / .86, .30, .48);
+                    break;
+                case SeatGesture.Tilt:
+                    head = -.57 * Motion(progress, .37, .53);
+                    shoulder = -.40 * Motion((progress - .08) / .92, .37, .47);
+                    tail = -.50 * Motion((progress - .12) / .88, .35, .48);
+                    break;
+            }
+            bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && source == neutral;
+            if (breathingOnly)
+            {
+                if (chest == 0 && trailingHair == 0) return still;
+                if (breathStrength == 1 && breaths[step] != null) return breaths[step];
+            }
+            var pixels = (byte[])source.Clone();
+            for (int y = 0; y < movingRows; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int position = y * width + x;
+                    Displacement w = weights[position];
+                    if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0) continue;
+                    double dx = chest * (1.25 * w.Shoulder + .42 * w.Head) - 6.6 * trailingHair * w.Hair +
+                        head * w.NodX + shoulder * 4.0 * w.Shoulder + tail * 3.4 * w.Hair;
+                    double dy = chest * (-3.1 * w.Shoulder - 1.25 * w.Head) - trailingHair * 2.1 * w.Hair +
+                        head * w.NodY + shoulder * 3.9 * w.Shoulder + tail * 1.4 * w.Hair;
+                    if (Math.Abs(dx) < .015 && Math.Abs(dy) < .015) continue;
+                    CopySample(source, x - dx, y - dy, pixels, position * 4, width, height);
+                }
+            }
+            var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
+            var frame = MotionFrames.Drawing(bitmap, Bounds);
+            if (breathingOnly && breathStrength == 1) breaths[step] = frame;
+            return frame;
+        }
+
+        private struct Displacement
+        {
+            public readonly float Head, Shoulder, Hair, NodX, NodY;
+            public Displacement(int x, int y)
+            {
+                // The palm and hip are outside the moving area. The upper arm
+                // tapers to the planted cuff, while the head turns at the neck.
+                Head = (float)(Ease((85 - y) / 23d) * Ease((x - 42) / 36d));
+                Shoulder = (float)(Ease((187 - y) / 64d) * Ease((x - 56) / 31d) * Ease((y - 57) / 30d) *
+                    Ease((184 - x) / 54d));
+                Hair = (float)(Ease((y - 59) / 91d) * Ease((79 - x) / 39d) * Ease((191 - y) / 15d));
+                NodX = (float)(Head * ((76 - y) * .101 - .75));
+                NodY = (float)(Head * ((x - 96) * .101 + 1.8));
+            }
+        }
+
+        private static double Motion(double progress, double down, double hold)
+        {
+            if (progress <= 0) return 0;
+            if (progress < down) return Ease(progress / down);
+            return 1 - Ease((progress - hold) / (1 - hold));
+        }
+
+        private static double Ease(double value)
+        {
+            double t = Math.Max(0, Math.Min(1, value));
+            return t * t * (3 - 2 * t);
+        }
+
+        private byte[] ReadCel(ImageDrawing drawing)
+        {
+            var image = new FormatConvertedBitmap((BitmapSource)drawing.ImageSource, PixelFormats.Pbgra32, null, 0);
+            double scale = Bounds.Width / width;
+            int x = (int)Math.Round((drawing.Rect.X - Bounds.X) / scale);
+            int y = (int)Math.Round((drawing.Rect.Y - Bounds.Y) / scale);
+            var pixels = new byte[stride * height];
+            image.CopyPixels(Int32Rect.Empty, pixels, stride, (y * width + x) * 4);
+            return pixels;
+        }
+
+        private byte[] ReadBlink(ImageDrawing drawing, Rect original, double scale)
+        {
+            // Reuse the painted eyelid exposures at the original eye, leaving
+            // the outline and all other artwork from the same neutral drawing.
+            var image = new FormatConvertedBitmap((BitmapSource)drawing.ImageSource, PixelFormats.Pbgra32, null, 0);
+            int imageWidth = image.PixelWidth, imageHeight = image.PixelHeight;
+            double blinkScale = drawing.Rect.Width / imageWidth;
+            var raw = new byte[imageWidth * imageHeight * 4];
+            image.CopyPixels(raw, imageWidth * 4, 0);
+            var pixels = (byte[])neutral.Clone();
+            var hit = new byte[4];
+            for (int y = 40; y <= 63; y++)
+                for (int x = 96; x <= 121; x++)
+                {
+                    double mask = Ease(Math.Min(x - 96, 121 - x) / 5d) * Ease(Math.Min(y - 40, 63 - y) / 5d);
+                    double sx = (original.X + (x + .5) * scale - drawing.Rect.X) / blinkScale - .5;
+                    double sy = (original.Y + (y + .5) * scale - drawing.Rect.Y) / blinkScale - .5;
+                    CopySample(raw, sx, sy, hit, 0, imageWidth, imageHeight);
+                    int at = ((y + Padding) * width + x + Padding) * 4;
+                    for (int channel = 0; channel < 3; channel++)
+                        pixels[at + channel] = (byte)Math.Min(pixels[at + 3],
+                            Math.Round(pixels[at + channel] * (1 - mask) + hit[channel] * mask));
+                }
+            return pixels;
+        }
+
+        private static ImageDrawing Pixels(DrawingImage image)
+        {
+            return (ImageDrawing)((DrawingGroup)image.Drawing).Children[1];
+        }
+
+        private static float[,] MakeCubicWeights()
+        {
+            var weights = new float[32, 4];
+            for (int i = 0; i < 32; i++)
+            {
+                float t = i / 32f, square = t * t, cube = square * t;
+                // Favor the fine ink over the softness of a linear filter.
+                const float tension = -.65f;
+                weights[i, 0] = tension * (t - 2 * square + cube);
+                weights[i, 1] = 1 - (tension + 3) * square + (tension + 2) * cube;
+                weights[i, 2] = -tension * t + (2 * tension + 3) * square - (tension + 2) * cube;
+                weights[i, 3] = tension * (square - cube);
+            }
+            return weights;
+        }
+
+        private static void CopySample(byte[] source, double x, double y, byte[] target, int offset, int width, int height)
+        {
+            int ix = (int)Math.Floor(x), iy = (int)Math.Floor(y);
+            if (ix < 1 || ix >= width - 2 || iy < 1 || iy >= height - 2) return;
+            int origin = ((iy - 1) * width + ix - 1) * 4;
+            int rowStride = width * 4;
+            int u = (int)((x - ix) * 32), v = (int)((y - iy) * 32);
+            float a = CubicWeights[u, 0], b = CubicWeights[u, 1], c = CubicWeights[u, 2], d = CubicWeights[u, 3];
+            int maximum = 255;
+            for (int channel = 3; channel >= 0; channel--)
+            {
+                float value = 0;
+                for (int row = 0, index = origin + channel; row < 4; row++, index += rowStride)
+                    value += (source[index] * a + source[index + 4] * b + source[index + 8] * c + source[index + 12] * d) * CubicWeights[v, row];
+                int bounded = Math.Max(0, Math.Min(maximum, (int)(value + .5f)));
+                if (channel == 3)
+                {
+                    // The cubic filter may overshoot at a silhouette. Keep
+                    // coverage within the four pixels surrounding the sample.
+                    int centre = (iy * width + ix) * 4 + 3;
+                    int a0 = source[centre], a1 = source[centre + 4];
+                    int a2 = source[centre + rowStride], a3 = source[centre + rowStride + 4];
+                    bounded = Math.Max(Math.Min(Math.Min(a0, a1), Math.Min(a2, a3)),
+                        Math.Min(Math.Max(Math.Max(a0, a1), Math.Max(a2, a3)), bounded));
+                    maximum = bounded;
+                }
+                target[offset + channel] = (byte)bounded;
+            }
+        }
+    }
+}

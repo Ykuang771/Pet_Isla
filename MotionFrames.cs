@@ -24,6 +24,7 @@ namespace IslaDesktop
         private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
         private BitmapSource neutralHair;
         private WalkCycle walkCycle;
+        private SideSeatMotion sideSeat;
         private DrawingImage walkNeutral;
         private readonly Dictionary<string, DrawingImage[]> transitions = new Dictionary<string, DrawingImage[]>();
         private readonly Dictionary<Pose, DrawingImage> stills = new Dictionary<Pose, DrawingImage>();
@@ -131,6 +132,8 @@ namespace IslaDesktop
 
         public DrawingImage SeatedAt(Pose pose, SeatedRest rest)
         {
+            if (pose == Pose.SitSide && rest.Recline == 0)
+                return sideSeat.At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
             return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
         }
 
@@ -146,6 +149,7 @@ namespace IslaDesktop
         {
             if (pose == Pose.Lie || recline >= 1) return stills[Pose.Lie];
             if (recline > 0) return CelAt(reclines[pose], recline);
+            if (pose == Pose.SitSide) return sideSeat.At(gesture, accent, accentProgress, 1);
             var hair = restSequences["hair-" + pose];
             if (pose != Pose.SitFront)
             {
@@ -182,12 +186,18 @@ namespace IslaDesktop
                 var bounds = VisibleBounds(stills[pose]);
                 var frames = new[] { stills[pose] }.Concat(restSequences["sleep-" + pose]).Concat(restSequences["recline"]);
                 reclines.Add(pose, frames.ToArray());
-                foreach (var frame in frames.Concat(restSequences["idle-" + pose]).Concat(restSequences["hair-" + pose]))
+                foreach (var frame in frames)
                     bounds.Union(VisibleBounds(frame));
-                if (pose != Pose.SitFront)
-                    foreach (SeatGesture accent in Enum.GetValues(typeof(SeatGesture)))
-                        if (accent != SeatGesture.None)
-                            foreach (var frame in restSequences[AccentClip(pose, accent)]) bounds.Union(VisibleBounds(frame));
+                if (pose == Pose.SitSide) bounds.Union(sideSeat.Bounds);
+                else
+                {
+                    foreach (var frame in restSequences["idle-" + pose].Concat(restSequences["hair-" + pose]))
+                        bounds.Union(VisibleBounds(frame));
+                    if (pose == Pose.Sit)
+                        foreach (SeatGesture accent in Enum.GetValues(typeof(SeatGesture)))
+                            if (accent != SeatGesture.None)
+                                foreach (var frame in restSequences[AccentClip(pose, accent)]) bounds.Union(VisibleBounds(frame));
+                }
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
             }
@@ -310,7 +320,7 @@ namespace IslaDesktop
             }
         }
 
-        private static DrawingImage Drawing(BitmapSource bitmap, Rect bounds)
+        internal static DrawingImage Drawing(BitmapSource bitmap, Rect bounds)
         {
             var drawing = new DrawingGroup();
             using (var dc = drawing.Open())
@@ -415,6 +425,8 @@ namespace IslaDesktop
             bank.walkNeutral = bank.walkCycle.Draw(0, 0, bank.neutralHair);
             for (int frame = 0; frame < WalkFrames; frame++)
                 bank.walking[frame] = bank.walkCycle.Draw(frame / (double)WalkFrames, 1, bank.walkHair[frame]);
+            bank.sideSeat = new SideSeatMotion(bank.stills[Pose.SitSide], bank.restSequences["Kick-SitSide"],
+                bank.restSequences["Blink-SitSide"]);
             bank.RegisterRestBounds();
             return bank;
         }

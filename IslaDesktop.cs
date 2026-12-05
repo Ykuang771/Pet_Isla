@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.11.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.12.0")]
 
 namespace IslaDesktop
 {
@@ -650,7 +650,9 @@ namespace IslaDesktop
         private void TickSeat(double time)
         {
             bool front = seatPose == Pose.SitFront;
-            seatedRest.Advance(time, activityInput != null && activityInput.Registered, !front);
+            bool canRecline = activityInput != null && activityInput.Registered;
+            if (seatPose == Pose.SitSide) seatedRest.AdvanceProfile(time, canRecline);
+            else seatedRest.Advance(time, canRecline, !front);
             Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
                 front ? (bool?)false : null);
         }
@@ -1320,6 +1322,15 @@ namespace IslaDesktop
                 foreach (var accent in observed)
                     if (motion.RestingAt(pose, 0, .5, accent, .5) == motion.RestingAt(pose, 0, .5))
                         throw new InvalidDataException("Missing gesture drawing for " + pose + " " + accent);
+
+            const double breathingPhase = .37;
+            var breathing = motion.RestingAt(Pose.SitSide, 0, breathingPhase);
+            for (int beat = 0; beat < 3; beat++)
+            {
+                if (motion.RestingAt(Pose.SitSide, 0, breathingPhase, SeatGesture.Kick, beat / 3d) != breathing ||
+                    motion.RestingAt(Pose.SitSide, 0, breathingPhase, SeatGesture.Kick, (beat + .5) / 3) == breathing)
+                    throw new InvalidDataException("A profile kick must leave and return to the same breathing phase");
+            }
         }
 
         private static void VerifyTaskbarLayer()

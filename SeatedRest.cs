@@ -12,6 +12,7 @@ namespace IslaDesktop
         public const double PreviewWait = 2.35;
         public double Recline { get; private set; }
         public double Gesture { get; private set; }
+        public double BreathStrength { get; private set; }
         public SeatGesture Accent { get; private set; }
         public double AccentProgress { get; private set; }
         private const double CycleSeconds = 8.4;
@@ -28,6 +29,7 @@ namespace IslaDesktop
         public void Reset(double now)
         {
             Recline = Gesture = velocity = 0;
+            BreathStrength = 1;
             lastInput = lastFrame = now;
             preview = movingDown = false;
             previewStarted = null;
@@ -59,6 +61,16 @@ namespace IslaDesktop
 
         public void Advance(double now, bool canRecline, bool sideView = false, bool floor = false)
         {
+            AdvanceRest(now, canRecline, sideView, floor, false);
+        }
+
+        public void AdvanceProfile(double now, bool canRecline)
+        {
+            AdvanceRest(now, canRecline, true, false, true);
+        }
+
+        private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile)
+        {
             // Keep the elapsed time on ordinary frames, including high-refresh displays.
             // A stalled render should resume near the last visible pose.
             double dt = Math.Max(0, Math.Min(1d / 30, now - lastFrame));
@@ -74,8 +86,17 @@ namespace IslaDesktop
             {
                 if (sideView)
                 {
-                    Gesture = (Gesture + dt / 3.6) % 1;
-                    AdvanceAccent(now, dt, drowsy || preview);
+                    Gesture = (Gesture + dt / (profile ? SideSeatMotion.BreathSeconds : 3.6)) % 1;
+                    AdvanceAccent(now, dt, drowsy || preview, profile);
+                    if (profile)
+                    {
+                        // Ease to the neutral seating drawing before starting
+                        // the existing recline, even during a sleep preview.
+                        BreathStrength = drowsy && Accent == SeatGesture.None
+                            ? Math.Max(0, BreathStrength - dt / .28)
+                            : Math.Min(1, BreathStrength + dt / .28);
+                        if (drowsy && BreathStrength > 0) return;
+                    }
                     if (Accent != SeatGesture.None || !drowsy) return;
                 }
                 else if (!drowsy || (Gesture >= .27 && Gesture < .52))
@@ -102,11 +123,15 @@ namespace IslaDesktop
             if (Recline == 0 || Recline == 1)
             {
                 velocity = 0;
-                if (Recline == 0) ScheduleAccent(now);
+                if (Recline == 0)
+                {
+                    BreathStrength = 1;
+                    ScheduleAccent(now);
+                }
             }
         }
 
-        private void AdvanceAccent(double now, double dt, bool finishing)
+        private void AdvanceAccent(double now, double dt, bool finishing, bool profile)
         {
             if (Accent == SeatGesture.None)
             {
@@ -118,8 +143,8 @@ namespace IslaDesktop
             switch (Accent)
             {
                 case SeatGesture.Blink: duration = .21; break;
-                case SeatGesture.Kick: duration = .98; break;
-                case SeatGesture.Nod: duration = .69; break;
+                case SeatGesture.Kick: duration = profile ? SideSeatMotion.KickSeconds : .98; break;
+                case SeatGesture.Nod: duration = profile ? SideSeatMotion.NodSeconds : .69; break;
                 default: duration = 1.08; break;
             }
             AccentProgress += dt / duration;
