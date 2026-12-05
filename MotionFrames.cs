@@ -17,7 +17,7 @@ namespace IslaDesktop
         private const int PixelWidth = Width * Density, PixelHeight = Height * Density, Steps = 8;
         public static readonly Pose[] Walk = { Pose.Contact, Pose.Recoil, Pose.Passing, Pose.Reach,
             Pose.ContactFar, Pose.RecoilFar, Pose.PassingFar, Pose.ReachFar };
-        public static readonly Pose[] Rest = { Pose.Sit, Pose.SitFront, Pose.SitSide, Pose.Lie };
+        public static readonly Pose[] SeatPoses = { Pose.Sit, Pose.SitFront, Pose.SitSide };
         private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
         private const int WalkFrames = 64;
         private readonly BitmapSource[] walkHair = new BitmapSource[WalkFrames];
@@ -42,7 +42,8 @@ namespace IslaDesktop
 
         private static bool UsesCompleteDrawing(Pose a, Pose b)
         {
-            return UsesWalkDrawing(a, b) || Array.IndexOf(Rest, a) > 0 || Array.IndexOf(Rest, b) > 0;
+            return UsesWalkDrawing(a, b) || a == Pose.Lie || b == Pose.Lie ||
+                Array.IndexOf(SeatPoses, a) > 0 || Array.IndexOf(SeatPoses, b) > 0;
         }
 
         public bool Connects(Pose a, Pose b)
@@ -176,20 +177,17 @@ namespace IslaDesktop
 
         private void RegisterRestBounds()
         {
-            foreach (var pose in Rest)
+            foreach (var pose in SeatPoses)
             {
                 var bounds = VisibleBounds(stills[pose]);
-                if (pose != Pose.Lie)
-                {
-                    var frames = new[] { stills[pose] }.Concat(restSequences["sleep-" + pose]).Concat(restSequences["recline"]);
-                    reclines.Add(pose, frames.ToArray());
-                    foreach (var frame in frames.Concat(restSequences["idle-" + pose]).Concat(restSequences["hair-" + pose]))
-                        bounds.Union(VisibleBounds(frame));
-                    if (pose != Pose.SitFront)
-                        foreach (SeatGesture accent in Enum.GetValues(typeof(SeatGesture)))
-                            if (accent != SeatGesture.None)
-                                foreach (var frame in restSequences[AccentClip(pose, accent)]) bounds.Union(VisibleBounds(frame));
-                }
+                var frames = new[] { stills[pose] }.Concat(restSequences["sleep-" + pose]).Concat(restSequences["recline"]);
+                reclines.Add(pose, frames.ToArray());
+                foreach (var frame in frames.Concat(restSequences["idle-" + pose]).Concat(restSequences["hair-" + pose]))
+                    bounds.Union(VisibleBounds(frame));
+                if (pose != Pose.SitFront)
+                    foreach (SeatGesture accent in Enum.GetValues(typeof(SeatGesture)))
+                        if (accent != SeatGesture.None)
+                            foreach (var frame in restSequences[AccentClip(pose, accent)]) bounds.Union(VisibleBounds(frame));
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
             }
@@ -238,7 +236,7 @@ namespace IslaDesktop
                         Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
             }
             art[Pose.Idle] = seated["floor"][0];
-            foreach (var pose in new[] { Pose.Sit, Pose.SitFront, Pose.SitSide })
+            foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
             art.Add(Pose.Lie, seated["recline"].Last());
             var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));

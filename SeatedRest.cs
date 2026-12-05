@@ -45,15 +45,10 @@ namespace IslaDesktop
             previewStarted = null;
         }
 
-        public void Preview(double now, bool fromManualLie = false)
+        public void Preview(double now)
         {
             Input(now);
             preview = true;
-            if (fromManualLie)
-            {
-                Recline = Gesture = 1;
-                velocity = 0;
-            }
         }
 
         public void BeginFloorRest(double now)

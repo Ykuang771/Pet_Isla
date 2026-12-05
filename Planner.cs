@@ -32,7 +32,6 @@ namespace IslaDesktop
         public bool AlwaysOnTop { get; set; }
         public int SizePercent { get; set; }
         public int SizeDefaultsVersion { get; set; }
-        public string RestPose { get; set; }
         public double? X { get; set; }
         public double? Y { get; set; }
 
