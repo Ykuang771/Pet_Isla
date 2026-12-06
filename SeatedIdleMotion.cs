@@ -229,7 +229,7 @@ namespace IslaDesktop
             return pixels;
         }
 
-        internal static Sprite AlignQuarterLegs(Sprite cel, Sprite reference, double amount)
+        internal static Sprite RegisterQuarterSeat(Sprite cel, Sprite reference, double legAmount, double handDrop)
         {
             var image = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int width = image.PixelWidth, height = image.PixelHeight, stride = width * 4;
@@ -244,17 +244,22 @@ namespace IslaDesktop
             for (int y = 0; y < height; y++)
             {
                 double registeredY = refY + (y - anchorY) * ratio;
-                if (registeredY <= 201) continue;
-                double nearShift = amount * NearLegAlignment(registeredY);
-                double farShift = amount * FarLegAlignment(registeredY);
+                if (registeredY <= (handDrop == 0 ? 201 : 173)) continue;
+                double nearShift = legAmount * NearLegAlignment(registeredY);
+                double farShift = legAmount * FarLegAlignment(registeredY);
                 double divide = QuarterDivider(registeredY) + .5 * (nearShift + farShift);
+                // The wrist disappears behind the knee. Lower the exposed
+                // fingers onto the sill while preserving the adjacent knee.
+                double handBand = handDrop * Ease((registeredY - 173) / 9) * Ease((208 - registeredY) / 7);
                 for (int x = 1; x < width - 2; x++)
                 {
                     double registeredX = refX + (x - anchorX) * ratio;
                     if (registeredX < 96) continue;
                     double far = Ease((registeredX - divide + 4.5) / 9);
                     double offset = (nearShift + (farShift - nearShift) * far) / ratio;
-                    CopySample(source, x - offset, y + 2, pixels, (y * width + x) * 4, width, height + 4);
+                    double hand = handBand * Ease((registeredX - 155) / 4) / ratio;
+                    if (offset == 0 && hand == 0) continue;
+                    CopySample(source, x - offset, y + 2 - hand, pixels, (y * width + x) * 4, width, height + 4);
                 }
             }
             var aligned = BitmapSource.Create(width, height, image.DpiX, image.DpiY, PixelFormats.Pbgra32, null, pixels, stride);
@@ -285,12 +290,14 @@ namespace IslaDesktop
                 for (int x = 94; x < width - Padding; x++)
                 {
                     double far = Ease((x - divide + 4.5) / 9);
+                    double travel = joint * (1 - Ease((x - 154) / 4d) * Ease((208 - y) / 6d));
+                    if (travel == 0) continue;
                     double nx = nearX + nearCos * (x - nearX) - nearSin * nearHeight;
                     double ny = nearY + nearSin * (x - nearX) + nearCos * nearHeight;
                     double fx = farX + farCos * (x - farX) - farSin * farHeight;
                     double fy = farY + farSin * (x - farX) + farCos * farHeight;
-                    double sampleX = x + (nx * (1 - far) + fx * far - x) * joint;
-                    double sampleY = y + (ny * (1 - far) + fy * far - y) * joint;
+                    double sampleX = x + (nx * (1 - far) + fx * far - x) * travel;
+                    double sampleY = y + (ny * (1 - far) + fy * far - y) * travel;
                     int at = ((y + Padding) * width + x + Padding) * 4;
                     CopySample(neutral, sampleX + Padding, sampleY + Padding, pixels, at, width, height);
                 }

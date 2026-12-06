@@ -247,10 +247,12 @@ namespace IslaDesktop
                         Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
             }
             var quarter = seated["idle-Sit"][0];
-            seated["idle-Sit"][0] = SeatedIdleMotion.AlignQuarterLegs(quarter, quarter, 1);
+            seated["idle-Sit"][0] = SeatedIdleMotion.RegisterQuarterSeat(quarter, quarter, 1, 9);
             var quarterSleep = seated["sleep-Sit"];
+            var farHandDrops = new[] { 6d, 2d };
             for (int i = 0; i < 6; i++)
-                quarterSleep[i] = SeatedIdleMotion.AlignQuarterLegs(quarterSleep[i], quarter, 1 - Ease((i + .35) / 6));
+                quarterSleep[i] = SeatedIdleMotion.RegisterQuarterSeat(quarterSleep[i], quarter, 1 - Ease((i + .35) / 6),
+                    i < farHandDrops.Length ? farHandDrops[i] : 0);
             art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
