@@ -29,7 +29,7 @@ namespace IslaDesktop
             var drawing = Pixels(still);
             var source = (BitmapSource)drawing.ImageSource;
             double scale = drawing.Rect.Width / source.PixelWidth;
-            width = (front ? source.PixelWidth : ((BitmapSource)Pixels(kickCels[0]).ImageSource).PixelWidth) + Padding * 2;
+            width = (front || quarter ? source.PixelWidth : ((BitmapSource)Pixels(kickCels[0]).ImageSource).PixelWidth) + Padding * 2;
             height = source.PixelHeight + Padding * 2;
             stride = width * 4;
             movingRows = (front || quarter ? 203 : 191) + Padding;
@@ -38,11 +38,7 @@ namespace IslaDesktop
             neutral = ReadCel(drawing);
             kicks = new byte[kickCels.Length + 1][];
             kicks[0] = neutral;
-            for (int i = 0; i < kickCels.Length; i++)
-            {
-                kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
-                if (quarter) KeepFarHand(kicks[i + 1]);
-            }
+            for (int i = 0; i < kickCels.Length; i++) kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
             bool bothEyes = front || quarter;
             blinks = new byte[bothEyes ? 7 : blinkCels.Length + 1][];
             blinks[0] = neutral;
@@ -70,15 +66,23 @@ namespace IslaDesktop
             double tuft = .50 * (Math.Cos(.55) - Math.Cos(radians - .55)) * breathAmount;
             bool nod = accent == SeatGesture.Nod;
             double head = 0, shoulder = 0, tail = 0;
+            double nearKnee = 0, farKnee = 0;
             byte[] source = neutral;
             switch (accent)
             {
                 case SeatGesture.Kick:
                     const int repeats = 3;
                     double cycle = Math.Min(repeats - 1e-9, progress * repeats);
-                    double swing = Math.Sin(Math.PI * (cycle - Math.Floor(cycle)));
+                    double beat = cycle - Math.Floor(cycle);
                     double amplitude = 1 - .16 * Math.Floor(cycle);
-                    source = kicks[(int)Math.Round((kicks.Length - 1) * swing * swing * amplitude)];
+                    if (quarter)
+                    {
+                        // The nearer leg leads each stroke. The far leg has
+                        // a shorter arc and settles slightly later.
+                        nearKnee = .168 * amplitude * KickSwing(beat / .90);
+                        farKnee = .121 * amplitude * KickSwing((beat - .075) / .91);
+                    }
+                    else source = kicks[(int)Math.Round((kicks.Length - 1) * KickSwing(beat) * amplitude)];
                     break;
                 case SeatGesture.Blink:
                     double close = Motion(progress, .32, .48);
@@ -95,7 +99,7 @@ namespace IslaDesktop
                     tail = -.50 * Motion((progress - .12) / .88, .35, .48);
                     break;
             }
-            bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && source == neutral;
+            bool breathingOnly = head == 0 && shoulder == 0 && tail == 0 && nearKnee == 0 && farKnee == 0 && source == neutral;
             if (breathingOnly)
             {
                 if (chest == 0 && trailingHair == 0 && tuft == 0) return still;
@@ -126,6 +130,7 @@ namespace IslaDesktop
                     CopySample(source, x - dx, y - dy, pixels, position * 4, width, height);
                 }
             }
+            if (nearKnee != 0 || farKnee != 0) DrawQuarterKick(pixels, nearKnee, farKnee);
             var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
             var frame = MotionFrames.Drawing(bitmap, Bounds);
             if (breathingOnly && breathStrength == 1) breaths[step] = frame;
@@ -200,6 +205,13 @@ namespace IslaDesktop
             return 1 - Ease((progress - hold) / (1 - hold));
         }
 
+        private static double KickSwing(double phase)
+        {
+            if (phase <= 0 || phase >= 1) return 0;
+            double swing = Math.Sin(Math.PI * phase);
+            return swing * swing;
+        }
+
         private static double Ease(double value)
         {
             double t = Math.Max(0, Math.Min(1, value));
@@ -217,18 +229,33 @@ namespace IslaDesktop
             return pixels;
         }
 
-        private void KeepFarHand(byte[] kick)
+        private void DrawQuarterKick(byte[] pixels, double nearAngle, double farAngle)
         {
-            // The original kick cels pull at the hand behind the knees.
-            // Restore that part of the still and taper into the moving legs.
-            for (int y = 180; y <= 202; y++)
-                for (int x = 150; x <= 179; x++)
+            // Coordinates are in the neutral cel. Nothing above the knee
+            // moves. Below the joint, rotate the original calf and boot
+            // together and share the change of motion through the leg gap.
+            const double nearX = 124, nearY = 199, farX = 146, farY = 194;
+            double nearSin = Math.Sin(nearAngle), nearCos = Math.Cos(nearAngle);
+            double farSin = Math.Sin(farAngle), farCos = Math.Cos(farAngle);
+            for (int y = 200; y < height - Padding; y++)
+            {
+                double joint = Ease((y - 199) / 20d);
+                double nearHeight = y - nearY, farHeight = y - farY;
+                double divide = 137 - 5 * Ease((y - 197) / 44d) +
+                    joint * .5 * (nearHeight * nearSin + farHeight * farSin);
+                for (int x = 94; x < width - Padding; x++)
                 {
-                    double keep = Ease((x - 150) / 7d) * Ease((202 - y) / 6d);
+                    double far = Ease((x - divide + 4.5) / 9);
+                    double nx = nearX + nearCos * (x - nearX) - nearSin * nearHeight;
+                    double ny = nearY + nearSin * (x - nearX) + nearCos * nearHeight;
+                    double fx = farX + farCos * (x - farX) - farSin * farHeight;
+                    double fy = farY + farSin * (x - farX) + farCos * farHeight;
+                    double sampleX = x + (nx * (1 - far) + fx * far - x) * joint;
+                    double sampleY = y + (ny * (1 - far) + fy * far - y) * joint;
                     int at = ((y + Padding) * width + x + Padding) * 4;
-                    for (int channel = 0; channel < 4; channel++)
-                        kick[at + channel] = (byte)Math.Round(kick[at + channel] * (1 - keep) + neutral[at + channel] * keep);
+                    CopySample(neutral, sampleX + Padding, sampleY + Padding, pixels, at, width, height);
                 }
+            }
         }
 
         private byte[] ReadBlink(ImageDrawing drawing, Rect original, double scale, double closure)

@@ -463,7 +463,7 @@ namespace IslaDesktop
             bank.seatedIdle.Add(Pose.SitFront, new SeatedIdleMotion(Pose.SitFront, bank.stills[Pose.SitFront],
                 new DrawingImage[0], new[] { bank.restSequences["idle-SitFront"][2] }));
             bank.seatedIdle.Add(Pose.Sit, new SeatedIdleMotion(Pose.Sit, bank.stills[Pose.Sit],
-                bank.restSequences["Kick-Sit"], new[] { bank.restSequences["Blink-Sit"][2] }));
+                new DrawingImage[0], new[] { bank.restSequences["Blink-Sit"][2] }));
             bank.RegisterRestBounds();
             return bank;
         }
