@@ -19,7 +19,7 @@ namespace IslaDesktop
         private readonly Random random;
         private double lastInput, lastFrame, velocity;
         private double nextAccent;
-        private bool preview, movingDown;
+        private bool preview;
         private double? previewStarted, nextBlink;
 
         public SeatedRest() : this(new Random()) { }
@@ -31,7 +31,7 @@ namespace IslaDesktop
             Recline = Gesture = velocity = 0;
             BreathStrength = 1;
             lastInput = lastFrame = now;
-            preview = movingDown = false;
+            preview = false;
             previewStarted = null;
             nextBlink = null;
             Accent = SeatGesture.None;
@@ -43,6 +43,11 @@ namespace IslaDesktop
 
         public void Input(double now)
         {
+            if (Recline > 0)
+            {
+                Reset(now);
+                return;
+            }
             lastInput = now;
             preview = false;
             previewStarted = null;
@@ -117,35 +122,21 @@ namespace IslaDesktop
                     return;
                 }
             }
-            if (movingDown != drowsy)
+            if (!drowsy)
             {
-                // Change direction at the current exposure when input interrupts a fall.
-                movingDown = drowsy;
-                velocity = 0;
+                if (Recline > 0) Reset(now);
+                return;
             }
-            double remaining = drowsy ? 1 - Recline : Recline;
+            double remaining = 1 - Recline;
             if (remaining == 0) return;
             const double acceleration = 4.6;
-            // Waking puts weight on the supporting arm before the body can lift faster.
-            double weightOnHand = Math.Max(0, Math.Min(1, (.80 - Recline) / .48));
-            weightOnHand *= weightOnHand * (3 - 2 * weightOnHand);
-            double limit = drowsy ? (floor ? .89 : .69) :
-                (floor ? .69 + .24 * weightOnHand : .65 + .17 * weightOnHand);
+            double limit = floor ? .89 : .69;
             double speed = Math.Min(limit, Math.Sqrt(2 * acceleration * remaining));
             velocity = Math.Min(speed, velocity + acceleration * dt);
             double travel = Math.Min(remaining, velocity * dt);
-            Recline = travel == remaining ? (drowsy ? 1 : 0) : Recline + (drowsy ? travel : -travel);
+            Recline = travel == remaining ? 1 : Recline + travel;
             Gesture = 0;
-            if (Recline == 0 || Recline == 1)
-            {
-                velocity = 0;
-                if (Recline == 0)
-                {
-                    BreathStrength = 1;
-                    nextBlink = null;
-                    ScheduleAccent(now);
-                }
-            }
+            if (Recline == 1) velocity = 0;
         }
 
         private void AdvanceAccent(double now, double dt, bool finishing, bool profile, bool front)

@@ -102,14 +102,13 @@ namespace IslaDesktop
             }
         }
 
-        public DrawingImage WalkingAt(double cycles, double strength, double armSwing = 1)
+        public DrawingImage WalkingAt(double cycles, double strength)
         {
             if (strength <= 0) return walkNeutral;
             double phase = cycles - Math.Floor(cycles);
             int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
-            if (strength >= 1 && armSwing == 1) return walking[frame];
-            var hair = strength >= 1 ? walkHair[frame] : walkCycle.BakeHair(phase, strength);
-            return walkCycle.Draw(strength >= 1 ? frame / (double)WalkFrames : phase, strength, hair, armSwing);
+            if (strength >= 1) return walking[frame];
+            return walkCycle.Draw(phase, strength, walkCycle.BakeHair(phase, strength));
         }
 
         public DrawingImage SeatEntryAt(Pose pose, double progress)
@@ -117,17 +116,6 @@ namespace IslaDesktop
             var frames = restSequences["entry-" + pose];
             int index = (int)(Math.Max(0, progress) * frames.Length);
             return index < frames.Length ? frames[index] : stills[pose];
-        }
-
-        public DrawingImage UprightTurnAt(double progress)
-        {
-            return CelAt(restSequences["upright-turn"], progress);
-        }
-
-        public DrawingImage SeatRiseAt(Pose pose, double progress)
-        {
-            var frames = restSequences["rise-" + pose];
-            return frames[Math.Min(frames.Length - 1, (int)(progress * frames.Length))];
         }
 
         public DrawingImage At(Pose a, Pose b, double t)
@@ -183,13 +171,6 @@ namespace IslaDesktop
             if (pose != Pose.Lie && rest.Recline == 0)
                 return seatedIdle[pose].At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
             return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
-        }
-
-        public DrawingImage SeatBracingAt(Pose pose, SeatedRest rest, double progress)
-        {
-            double accentEnd = rest.Accent == SeatGesture.Kick ? Math.Min(1, (Math.Floor(rest.AccentProgress * 3) + 1) / 3) : 1;
-            double accentProgress = rest.AccentProgress + (accentEnd - rest.AccentProgress) * progress;
-            return seatedIdle[pose].At(rest.Gesture, rest.Accent, accentProgress, rest.BreathStrength * (1 - progress));
         }
 
         private static DrawingImage CelAt(DrawingImage[] frames, double progress)

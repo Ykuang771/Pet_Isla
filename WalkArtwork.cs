@@ -118,9 +118,9 @@ namespace IslaDesktop
             farSource.Freeze();
         }
 
-        public DrawingImage Draw(double phase, double strength, BitmapSource hair, double armSwing = 1)
+        public DrawingImage Draw(double phase, double strength, BitmapSource hair)
         {
-            var stride = new Stride(phase, strength, armSwing);
+            var stride = new Stride(phase, strength);
             var body = new DrawingGroup();
             RenderOptions.SetBitmapScalingMode(body, BitmapScalingMode.HighQuality);
             using (var dc = body.Open())

@@ -14,8 +14,7 @@ namespace IslaDesktop
         {
             "idle-Sit", "idle-SitFront", "idle-SitSide", "hair-Sit", "hair-SitFront", "hair-SitSide",
             "sleep-Sit", "sleep-SitFront", "sleep-SitSide", "recline", "floor",
-            "entry-Sit", "entry-SitFront", "entry-SitSide", "upright-turn",
-            "rise-Sit", "rise-SitFront", "rise-SitSide",
+            "entry-Sit", "entry-SitFront", "entry-SitSide",
             "Kick-Sit", "Blink-Sit", "Nod-Sit", "Tilt-Sit",
             "Kick-SitSide", "Blink-SitSide", "Nod-SitSide", "Tilt-SitSide"
         };
@@ -29,8 +28,7 @@ namespace IslaDesktop
                 case "hair-SitFront": return 32;
                 case "hair-Sit": case "hair-SitSide": return 88;
                 case "sleep-Sit": case "sleep-SitFront": case "sleep-SitSide": return 22;
-                case "entry-Sit": case "entry-SitFront": case "entry-SitSide": case "upright-turn": return 9;
-                case "rise-Sit": case "rise-SitFront": case "rise-SitSide": return 9;
+                case "entry-Sit": case "entry-SitFront": case "entry-SitSide": return 9;
                 case "recline": return 27;
                 case "floor": return 19;
                 case "Kick-Sit": case "Kick-SitSide": return 14;
@@ -47,8 +45,6 @@ namespace IslaDesktop
             foreach (string name in ClipNames) result.Add(name, new Sprite[FrameCount(name)]);
             LoadAtlas(result, "SeatCels.png", "SeatCels.csv");
             LoadAtlas(result, "SeatEntry.png", "SeatEntry.csv");
-            LoadAtlas(result, "UprightTurn.png", "UprightTurn.csv");
-            LoadAtlas(result, "SeatRise.png", "SeatRise.csv");
             foreach (var clip in result)
                 if (Array.IndexOf(clip.Value, null) >= 0) throw new InvalidDataException("Missing seated cel: " + clip.Key);
             return result;
