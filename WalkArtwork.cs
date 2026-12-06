@@ -7,9 +7,6 @@ namespace IslaDesktop
 {
     internal sealed partial class WalkCycle
     {
-        private static readonly Brush Ink = Paint(60, 55, 63);
-        private static readonly Brush Cloth = UniformFabric();
-        private static readonly Brush ClothShade = Paint(174, 173, 185);
         private static readonly Brush ClothLight = Paint(220, 220, 227);
         private static readonly Brush Skin = Paint(243, 216, 201);
         private static readonly Brush SkinShade = Paint(222, 186, 169);
@@ -17,30 +14,19 @@ namespace IslaDesktop
         private static readonly Brush FarSkin = Paint(230, 197, 182);
         private static readonly Brush FarSkinShade = Paint(205, 169, 154);
         private static readonly Brush FarSkinLight = Paint(238, 209, 192);
-        private static readonly Brush Trim = Paint(225, 141, 67);
-        private static readonly Pen ClothEdge = Edge(Ink, .59);
         private static readonly Pen SkinEdge = Edge(Paint(143, 118, 110), .55);
         private static readonly Pen FarSkinEdge = Edge(Paint(131, 105, 105), .51);
         private static readonly Pen FoldEdge = Edge(Paint(166, 163, 176), .42);
         private static readonly Pen FoldLight = Edge(ClothLight, .50);
 
-        private static readonly Geometry Bodice = Shape("M 85,54 C 90,53 95,55 98,61 Q 103,67 104,76 L 103,87 Q 103,90 101,92 Q 91,92 84.3,89 Q 82.4,85 83.8,77 Z");
-        private static readonly Geometry BodiceCel = Shape("M 86,53 Q 94,52 99,63 L 101.8,68 101.1,78 102,87 101.2,91.4 98.2,91.2 97.4,88.8 92.6,88.6 91.2,85 91.6,75 91.6,71 93,67 93,63 90,58 86,57 Z");
-        private static readonly Geometry UnderarmFold = Shape("M 86,67 Q 88.7,71.8 93.2,73.1 L 91.9,75 Q 87.7,73.5 86,72 Q 86.1,76.1 89.7,80.2 Q 86.6,80.2 84.1,76.8 Z");
-        private static readonly Geometry BackWaistFold = Shape("M 84.5,81.1 Q 86.5,86.4 92.5,88.9 Q 88.2,89 84.6,87.5 Q 83.8,85.8 84.5,81.1 Z");
-        private static readonly Geometry JacketCreases = Shape("M 86.8,74.5 Q 88.8,77 91.1,77.8 Q 88.4,77.4 86.8,75.9 Z M 85.5,82.3 Q 88.1,84.7 91.8,85.6 Q 88.2,85.7 85.5,83.8 Z");
-        private static readonly Geometry Waist = Shape("M 84.7,87.6 Q 92.3,90.3 101.5,89.9 L 101.6,91.8 Q 93.6,92.3 84.1,89.7 Z");
-        private static readonly Geometry Skirt = Shape("M 84.6,88.2 Q 92.5,91.2 101.5,90.4 C 101.4,96 102.6,101.4 104.2,107.4 Q 93.2,109.6 79.4,106.3 Q 80.4,99.9 84.6,88.2 Z");
-        private static readonly Geometry SkirtCel = Shape("M 84,90.3 L 91.6,91.6 92.7,95.8 93.4,98.1 92.5,104.4 Q 86.3,104.5 80.5,102.6 Z");
-        private static readonly Geometry SkirtShade = Shape("M 84.7,89.9 Q 87.8,91.6 90,91.9 Q 85.7,95.2 83,105 L 80.4,105.3 Q 81.5,97.3 84.7,89.9 Z M 97.1,91.1 L 99,91.2 Q 98.8,98.4 102.8,106.2 L 100,106.7 Q 97.4,101.7 97.1,91.1 Z");
-        private static readonly Geometry SkirtCreases = Shape("M 85.4,92.5 Q 85.8,96.2 83.3,101.5 Q 84.4,96.8 84.5,92.4 Z M 96.8,93.2 Q 98.3,97.1 99.7,101.4 Q 97.6,98.5 96.8,94.6 Z");
-        private static readonly Geometry SkirtHem = Shape("M 79.8,104.3 Q 91.9,107.2 103.7,105.5 L 104,107 Q 92.4,108.9 79.5,105.8 Z");
-        private static readonly Geometry SkirtSeam = Shape("M 94.4,108 Q 94.9,103 95,99.8 M 94.8,101 L 94.9,97.1");
-        private static readonly Geometry SkirtTrim = Shape("M 94.83,100.1 L 94.9,97.7");
-        // The hips still occlude the far hand where the skirt hem overlaps the upper thighs.
-        private static readonly Geometry HipCover = Shape("M 79.2,106.05 Q 91.9,109.3 104.25,107.1 L 104.35,113.4 Q 92,115.5 79.65,112.5 Z");
-        private static readonly Pen SkirtStitch = Edge(Ink, .82);
-        private static readonly Pen SkirtTab = Edge(Trim, .83);
+        // Keep the far hand behind the hips when the coat overlaps the thighs.
+        private static readonly Geometry HipCover = Shape("M 79.2,104.7 Q 92,110.4 103.3,106.8 L 104.35,113.4 Q 92,115.5 79.65,112.5 Z");
+        private static readonly Geometry Armhole = Shape("M 84.2,61 Q 86.2,58.3 88.9,59.8 Q 92.1,61.4 92.4,65.5 Q 92.3,69.3 89.2,71.4 Q 86.2,72.4 84.2,69.9 Q 82.8,66.4 84.2,61 Z");
+        private static readonly Brush UniformBinding = Paint(65, 62, 66);
+        // Trace the inner edges on WalkUniform.png at the standing cel's binding widths.
+        private static readonly Geometry BindingExtensions = Shape(
+            "M 447,774 Q 516,800 578,820 Q 620,833 653,844 L 651,855 Q 614,844 575,831 Q 509,810 443,784 Z " +
+            "M 349,1041 Q 484,1069 602,1084 L 598,1112 Q 477,1099 342,1067 Z");
         private static readonly Geometry Tie = Shape("M 94.5,56.7 Q 96.3,57 97.8,60.1 L 102.2,68 103.6,74 104.4,85.8 Q 104.3,89 103.4,90.1 Q 101.6,89.8 100.9,87.3 L 101.1,75.3 Q 99.6,64.7 94.5,56.7 Z");
         private static readonly Geometry ShoulderCel = Shape("M 87,56.3 C 89.8,55.6 92.4,58.6 93,61.3 Q 94.7,65.6 91.7,70.5 L 84.2,71.4 Q 82,67.6 82.3,63.3 Q 82.9,58.6 87,56.3 Z");
         private static readonly Geometry HandCel = Shape("M 86.4,105.4 Q 88.9,105.8 91.9,105.1 L 92.9,107.3 Q 93.8,111.1 92.8,112.6 L 91.6,114.1 Q 89.9,115.1 88.8,114.4 Q 86.2,113.3 86.4,109.1 Z");
@@ -59,23 +45,6 @@ namespace IslaDesktop
         private static readonly Pen BootTreadPen = Edge(Paint(149, 145, 157), .42);
         private static readonly Rect FrameBounds = new Rect(0, 0, MotionFrames.Width, MotionFrames.Height);
 
-        private static Brush UniformFabric()
-        {
-            var fabric = new LinearGradientBrush
-            {
-                StartPoint = new Point(0, .5), EndPoint = new Point(1, .5),
-                GradientStops = new GradientStopCollection
-                {
-                    new GradientStop(Color.FromRgb(190, 188, 199), 0),
-                    new GradientStop(Color.FromRgb(210, 208, 217), .39),
-                    new GradientStop(Color.FromRgb(214, 213, 220), .68),
-                    new GradientStop(Color.FromRgb(201, 198, 210), 1)
-                }
-            };
-            fabric.Freeze();
-            return fabric;
-        }
-
         // The source sections trace the borders of the illustrated sleeve,
         // including the upper band, orange piping and the dark cuff.
         private static readonly double[,] SleeveCel =
@@ -87,18 +56,23 @@ namespace IslaDesktop
             { 105.8, 83.91, 92.69 }
         };
 
-        private readonly BitmapSource source, farSource, skirtSource;
-        private readonly Rect sourceBounds, skirtBounds;
+        private readonly BitmapSource source, farSource, uniform;
+        private readonly Rect sourceBounds, uniformBounds;
+        private readonly MatrixTransform uniformBindingPlacement;
         private readonly ImageBrush bootTextureMask;
-        private readonly byte[] celPixels;
+        private readonly byte[] celPixels, sleevePixels;
         private readonly int celWidth, celHeight;
 
-        public WalkCycle(BitmapSource source, Rect bounds, BitmapSource skirtSource, Rect skirtBounds)
+        public WalkCycle(BitmapSource source, Rect bounds, Sprite coat)
         {
             this.source = source;
             sourceBounds = bounds;
-            this.skirtSource = skirtSource;
-            this.skirtBounds = skirtBounds;
+            uniform = coat.Image;
+            uniformBounds = new Rect(79.0, 54.6, coat.Width, coat.Height);
+            double uniformScale = coat.Height / uniform.PixelHeight;
+            uniformBindingPlacement = new MatrixTransform(uniformScale, 0, 0, uniformScale,
+                uniformBounds.X - 335 * uniformScale, uniformBounds.Y - 204 * uniformScale);
+            uniformBindingPlacement.Freeze();
             bootTextureMask = new ImageBrush(source)
             {
                 ViewportUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill,
@@ -110,12 +84,32 @@ namespace IslaDesktop
             celHeight = cel.PixelHeight;
             celPixels = new byte[celWidth * celHeight * 4];
             cel.CopyPixels(celPixels, celWidth * 4, 0);
+            sleevePixels = MatchSleeveFabric(celPixels);
             var shaded = (byte[])celPixels.Clone();
             for (int i = 0; i < shaded.Length; i += 4)
                 for (int channel = 0; channel < 3; channel++)
                     shaded[i + channel] = ShadeFar(shaded[i + channel], channel);
             farSource = BitmapSource.Create(celWidth, celHeight, 96, 96, PixelFormats.Pbgra32, null, shaded, celWidth * 4);
             farSource.Freeze();
+        }
+
+        private static byte[] MatchSleeveFabric(byte[] pixels)
+        {
+            var matched = (byte[])pixels.Clone();
+            for (int i = 0; i < matched.Length; i += 4)
+            {
+                if (pixels[i + 3] == 0) continue;
+                double alpha = pixels[i + 3] / 255d;
+                double blue = pixels[i] / alpha, green = pixels[i + 1] / alpha, red = pixels[i + 2] / alpha;
+                double spread = Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue));
+                double light = (red + 2 * green + blue) / 4;
+                double mix = Ease((light - 130) / 48) * Ease((26 - spread) / 11) * Ease((blue - red + 9) / 10);
+                double cloth = light - 15;
+                matched[i] = (byte)Math.Round((blue + (cloth + 5 - blue) * mix) * alpha);
+                matched[i + 1] = (byte)Math.Round((green + (cloth - green) * mix) * alpha);
+                matched[i + 2] = (byte)Math.Round((red + (cloth - red) * mix) * alpha);
+            }
+            return matched;
         }
 
         public DrawingImage Draw(double phase, double strength, BitmapSource hair)
@@ -153,11 +147,10 @@ namespace IslaDesktop
         private void DrawFarArm(DrawingContext dc, Stride stride)
         {
             var cover = HipCover.Clone();
-            var skirtMotion = Matrix.Identity;
-            skirtMotion.RotateAt(stride.HemSwing, 92.5, 89);
-            skirtMotion.RotateAt(stride.TorsoPitch, 91, 105);
-            skirtMotion.Translate(0, stride.Bob);
-            cover.Transform = new MatrixTransform(skirtMotion);
+            var torsoMotion = Matrix.Identity;
+            torsoMotion.RotateAt(stride.TorsoPitch, 91, 105);
+            torsoMotion.Translate(0, stride.Bob);
+            cover.Transform = new MatrixTransform(torsoMotion);
             dc.PushClip(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(FrameBounds), cover));
             DrawArm(dc, stride.FarArm, true);
             dc.Pop();
@@ -165,29 +158,13 @@ namespace IslaDesktop
 
         private void DrawUniform(DrawingContext dc, Stride stride)
         {
-            dc.PushTransform(new RotateTransform(stride.HemSwing, 92.5, 89));
-            dc.DrawGeometry(Cloth, ClothEdge, Skirt);
-            dc.DrawGeometry(ClothShade, null, SkirtShade);
-            DrawCel(dc, skirtSource, skirtBounds, SkirtCel);
-            dc.PushOpacity(.58);
-            dc.DrawGeometry(ClothShade, null, SkirtCreases);
+            dc.DrawGeometry(Skin, null, Armhole);
+            dc.DrawImage(uniform, uniformBounds);
+            dc.PushTransform(uniformBindingPlacement);
+            dc.DrawGeometry(UniformBinding, null, BindingExtensions);
             dc.Pop();
-            dc.DrawGeometry(Ink, null, SkirtHem);
-            dc.DrawGeometry(null, SkirtStitch, SkirtSeam);
-            dc.DrawGeometry(null, SkirtTab, SkirtTrim);
-            dc.Pop();
-
-            dc.DrawGeometry(Cloth, null, Bodice);
-            dc.PushOpacity(.64);
-            dc.DrawGeometry(ClothShade, null, UnderarmFold);
-            dc.DrawGeometry(ClothShade, null, BackWaistFold);
-            dc.Pop();
-            DrawCel(dc, source, sourceBounds, BodiceCel);
-            dc.PushOpacity(.60);
-            dc.DrawGeometry(ClothShade, null, JacketCreases);
-            dc.Pop();
-            dc.DrawGeometry(Ink, null, Waist);
-            dc.PushTransform(new RotateTransform(stride.TieSwing, 96.7, 59));
+            // Let the tie swing across the new, narrower placket.
+            dc.PushTransform(new RotateTransform(4.5 + .55 * stride.TieSwing, 96.7, 59));
             DrawCel(dc, source, sourceBounds, Tie);
             dc.Pop();
         }
@@ -402,8 +379,8 @@ namespace IslaDesktop
                     int at = (sy * celWidth + sx) * 4, target = (y * width + x) * 4, scan = celWidth * 4;
                     for (int channel = 0; channel < 4; channel++, at++, target++)
                     {
-                        byte value = (byte)Math.Round((celPixels[at] * (1 - fx) + celPixels[at + 4] * fx) * (1 - fy) +
-                            (celPixels[at + scan] * (1 - fx) + celPixels[at + scan + 4] * fx) * fy);
+                        byte value = (byte)Math.Round((sleevePixels[at] * (1 - fx) + sleevePixels[at + 4] * fx) * (1 - fy) +
+                            (sleevePixels[at + scan] * (1 - fx) + sleevePixels[at + scan + 4] * fx) * fy);
                         output[target] = far && channel < 3 ? ShadeFar(value, channel) : value;
                     }
                 }

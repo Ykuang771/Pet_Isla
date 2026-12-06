@@ -273,8 +273,7 @@ namespace IslaDesktop
             {
                 foreach (var item in art) WriteStill(zip, item.Key, item.Value);
                 var contact = art[Pose.Contact];
-                var recoil = art[Pose.Recoil];
-                var cycle = new WalkCycle(contact.Image, SpriteBounds(contact), recoil.Image, SpriteBounds(recoil));
+                var cycle = new WalkCycle(contact.Image, SpriteBounds(contact), Art.LoadWalkingUniform());
                 WritePng(zip, "gait/neutral.png", cycle.BakeHair(0, 0), WalkCycle.HairBounds);
                 for (int frame = 0; frame < WalkFrames; frame++)
                     WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)WalkFrames, 1), WalkCycle.HairBounds);
@@ -467,8 +466,7 @@ namespace IslaDesktop
             bank.stills[Pose.Idle] = bank.standing[0];
             bank.standing[0] = null;
             var contact = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Contact].Drawing).Children[1];
-            var recoil = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Recoil].Drawing).Children[1];
-            bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, (BitmapSource)recoil.ImageSource, recoil.Rect);
+            bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, Art.LoadWalkingUniform());
             bank.walkNeutral = bank.walkCycle.Draw(0, 0, bank.neutralHair);
             for (int frame = 0; frame < WalkFrames; frame++)
                 bank.walking[frame] = bank.walkCycle.Draw(frame / (double)WalkFrames, 1, bank.walkHair[frame]);

@@ -75,7 +75,7 @@ namespace IslaDesktop
         private struct Stride
         {
             public readonly Limb NearLeg, FarLeg, NearArm, FarArm;
-            public readonly double Bob, TorsoPitch, HemSwing, TieSwing, HeadLag;
+            public readonly double Bob, TorsoPitch, TieSwing, HeadLag;
 
             public Stride(double phase, double strength)
             {
@@ -84,7 +84,6 @@ namespace IslaDesktop
                 // Weight settles just after contact and rises as the feet pass.
                 Bob = (1.04 * Math.Cos(step - .95) + .23 * Math.Sin(2 * step - .7)) * strength;
                 TorsoPitch = (.65 + .47 * Math.Sin(step - 1.05) + .23 * Math.Cos(cycle + .4)) * strength;
-                HemSwing = (1.65 * Math.Sin(step - 2.35) + 1.0 * Math.Sin(cycle - 1.4)) * strength;
                 TieSwing = (1.8 * Math.Sin(step - 2.7) + .65 * Math.Sin(cycle - 1.6)) * strength;
                 HeadLag = .44 * Math.Sin(step - 2.0) * strength;
                 double hipTurn = .62 * Math.Cos(cycle - .5) * strength;

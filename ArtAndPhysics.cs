@@ -170,6 +170,12 @@ namespace IslaDesktop
             return art;
         }
 
+        public static Sprite LoadWalkingUniform()
+        {
+            var uniform = Resource("WalkUniform.png");
+            return Cut(uniform, new Int32Rect(0, 0, uniform.PixelWidth, uniform.PixelHeight), 55.0, 0, 0);
+        }
+
         private static BitmapSource Resource(string name)
         {
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))

@@ -12,6 +12,8 @@ try {
     $extra = Join-Path $PSScriptRoot 'art\extra.png'
     $finish = Join-Path $PSScriptRoot 'art\finish.png'
     $walkRedraw = Join-Path $PSScriptRoot 'art\walk-redraw.png'
+    $walkUniform = Join-Path $PSScriptRoot 'art\walk-uniform.png'
+    $uniformResource = "/resource:$walkUniform,WalkUniform.png"
     $seatCels = Join-Path $PSScriptRoot 'art\seat-cels.png'
     $seatManifest = Join-Path $PSScriptRoot 'art\seat-cels.csv'
     $seatEntry = Join-Path $PSScriptRoot 'art\seat-entry.png'
@@ -25,14 +27,14 @@ try {
     $sources = @('ArtAndPhysics.cs', 'IdleStage.cs', 'IslaDesktop.cs', 'MotionFrames.cs', 'Planner.cs',
         'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
-    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$standingInhale,StandingInhale.png" @sources
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" $uniformResource "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$standingInhale,StandingInhale.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
     $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" $uniformResource @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
