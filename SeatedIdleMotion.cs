@@ -79,8 +79,8 @@ namespace IslaDesktop
                     {
                         // The nearer leg leads each stroke. The far leg has
                         // a shorter arc and settles slightly later.
-                        nearKnee = .168 * amplitude * KickSwing(beat / .90);
-                        farKnee = .121 * amplitude * KickSwing((beat - .075) / .91);
+                        nearKnee = .151 * amplitude * KickSwing(beat / .93);
+                        farKnee = .142 * amplitude * KickSwing((beat - .038) / .94);
                     }
                     else source = kicks[(int)Math.Round((kicks.Length - 1) * KickSwing(beat) * amplitude)];
                     break;
@@ -110,7 +110,7 @@ namespace IslaDesktop
             double armLift = shoulder * (nod ? 2.3 : 3.9);
             double hairEnvelope = quarter ? .18 + .82 * chest : 1;
             double tuftSwing = tuft * hairEnvelope + .42 * tail;
-            double breathing = quarter ? .20 * chest : chest;
+            double breathing = quarter ? .48 * (.20 * chest + .80 * Ease(chest)) : chest;
             double hairSwing = quarter ? 4.9 * hairEnvelope : 9.6;
             double hairLift = quarter ? 1.25 * hairEnvelope : 3.0;
             for (int y = 0; y < movingRows; y++)
@@ -120,7 +120,7 @@ namespace IslaDesktop
                     int position = y * width + x;
                     Displacement w = weights[position];
                     if (w.Head == 0 && w.Shoulder == 0 && w.Hair == 0 && w.TuftX == 0) continue;
-                    double arm = nod ? w.NodShoulder : w.Shoulder;
+                    double arm = nod || quarter ? w.NodShoulder : w.Shoulder;
                     double hair = w.HairX > 0 ? otherTail : trailingHair;
                     double dx = breathing * w.BreathX + (hairSwing * hair - 3.4 * tail) * w.HairX +
                         head * w.NodX + armShift * arm + tuftSwing * w.TuftX;
@@ -229,6 +229,45 @@ namespace IslaDesktop
             return pixels;
         }
 
+        internal static Sprite AlignQuarterLegs(Sprite cel, Sprite reference, double amount)
+        {
+            var image = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
+            int width = image.PixelWidth, height = image.PixelHeight, stride = width * 4;
+            var source = new byte[stride * (height + 4)];
+            image.CopyPixels(Int32Rect.Empty, source, stride, stride * 2);
+            var pixels = new byte[stride * height];
+            Buffer.BlockCopy(source, stride * 2, pixels, 0, pixels.Length);
+            double ratio = (cel.Height / height) / (reference.Height / reference.Image.PixelHeight);
+            double refX = reference.AnchorX * reference.Image.PixelWidth, refY = reference.AnchorY * reference.Image.PixelHeight;
+            double anchorX = cel.AnchorX * width, anchorY = cel.AnchorY * height;
+
+            for (int y = 0; y < height; y++)
+            {
+                double registeredY = refY + (y - anchorY) * ratio;
+                if (registeredY <= 201) continue;
+                double nearShift = amount * NearLegAlignment(registeredY);
+                double farShift = amount * FarLegAlignment(registeredY);
+                double divide = QuarterDivider(registeredY) + .5 * (nearShift + farShift);
+                for (int x = 1; x < width - 2; x++)
+                {
+                    double registeredX = refX + (x - anchorX) * ratio;
+                    if (registeredX < 96) continue;
+                    double far = Ease((registeredX - divide + 4.5) / 9);
+                    double offset = (nearShift + (farShift - nearShift) * far) / ratio;
+                    CopySample(source, x - offset, y + 2, pixels, (y * width + x) * 4, width, height + 4);
+                }
+            }
+            var aligned = BitmapSource.Create(width, height, image.DpiX, image.DpiY, PixelFormats.Pbgra32, null, pixels, stride);
+            aligned.Freeze();
+            return new Sprite(aligned, cel.Height, cel.AnchorX, cel.AnchorY);
+        }
+
+        // Straighten the nearer shin and keep a visible depth offset between
+        // the boots. Both shifts become whole-pixel translations at the cuffs.
+        private static double NearLegAlignment(double y) { return 6 * Ease((y - 201) / 43); }
+        private static double FarLegAlignment(double y) { return 3 * Ease((y - 201) / 18); }
+        private static double QuarterDivider(double y) { return 137 - 5 * Ease((y - 197) / 44); }
+
         private void DrawQuarterKick(byte[] pixels, double nearAngle, double farAngle)
         {
             // Coordinates are in the neutral cel. Nothing above the knee
@@ -241,7 +280,7 @@ namespace IslaDesktop
             {
                 double joint = Ease((y - 199) / 20d);
                 double nearHeight = y - nearY, farHeight = y - farY;
-                double divide = 137 - 5 * Ease((y - 197) / 44d) +
+                double divide = QuarterDivider(y) + .5 * (NearLegAlignment(y) + FarLegAlignment(y)) +
                     joint * .5 * (nearHeight * nearSin + farHeight * farSin);
                 for (int x = 94; x < width - Padding; x++)
                 {
