@@ -102,13 +102,14 @@ namespace IslaDesktop
             }
         }
 
-        public DrawingImage WalkingAt(double cycles, double strength)
+        public DrawingImage WalkingAt(double cycles, double strength, double armSwing = 1)
         {
             if (strength <= 0) return walkNeutral;
             double phase = cycles - Math.Floor(cycles);
             int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
-            if (strength >= 1) return walking[frame];
-            return walkCycle.Draw(phase, strength, walkCycle.BakeHair(phase, strength));
+            if (strength >= 1 && armSwing == 1) return walking[frame];
+            var hair = strength >= 1 ? walkHair[frame] : walkCycle.BakeHair(phase, strength);
+            return walkCycle.Draw(strength >= 1 ? frame / (double)WalkFrames : phase, strength, hair, armSwing);
         }
 
         public DrawingImage SeatEntryAt(Pose pose, double progress)
@@ -121,6 +122,12 @@ namespace IslaDesktop
         public DrawingImage UprightTurnAt(double progress)
         {
             return CelAt(restSequences["upright-turn"], progress);
+        }
+
+        public DrawingImage SeatRiseAt(Pose pose, double progress)
+        {
+            var frames = restSequences["rise-" + pose];
+            return frames[Math.Min(frames.Length - 1, (int)(progress * frames.Length))];
         }
 
         public DrawingImage At(Pose a, Pose b, double t)

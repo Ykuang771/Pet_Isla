@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.24.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.25.0")]
 
 namespace IslaDesktop
 {
@@ -48,10 +48,14 @@ namespace IslaDesktop
         private const double SeatGatherSeconds = .10;
         private const double SeatEntrySeconds = .50;
         private const double SeatLoweringSeconds = .26;
-        private const double SeatRiseSeconds = .42;
+        private const double SeatRiseSeconds = .54;
+        private const double SideSeatFootOffset = 15;
         private const double UprightTurnSeconds = .27;
         private const double StandingTurnPhase = .28;
         private double drawnWalkPhase, drawnWalkStrength, seatWalkPhase, seatWalkStrength;
+        private double drawnArmSwing = 1, seatArmSwing = 1, recoveryArmSwing = 1;
+        private bool dragFromRest, catchingUpDrag;
+        private double pickupStarted;
         private DrawingImage seatStartFrame;
         private bool mirrorFrontSeat;
         private double seatEntryProgress, riseFrom;
@@ -61,6 +65,7 @@ namespace IslaDesktop
         private double turnStart, turnTarget, turnPhase;
         private DrawingImage riseStartFrame;
         private Point riseOrigin;
+        private double riseGround;
         private Action afterUpright;
         private bool? releasedBeforeUpright;
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
@@ -242,11 +247,7 @@ namespace IslaDesktop
             var timestamp = ((RenderingEventArgs)e).RenderingTime;
             if (lastRendering == timestamp) return;
             lastRendering = timestamp;
-            if (captured)
-            {
-                UpdatePointer();
-                if (activity == Activity.Drag) AdvanceDrag(clock.Elapsed.TotalSeconds);
-            }
+            if (captured) UpdatePointer();
             Tick();
         }
 
@@ -338,6 +339,7 @@ namespace IslaDesktop
         {
             captured = true;
             isDrag = false;
+            dragFromRest = catchingUpDrag = false;
             releasedBeforeUpright = null;
             lastCursor = press = point;
             dragTarget = pressRoot = root;
@@ -362,7 +364,11 @@ namespace IslaDesktop
             if (!dragArea.Contains(cursor)) dragArea = surfaces.WorkingArea(cursor);
             dragTarget = Clamp(pressRoot + change, dragArea);
             lastCursor = cursor;
-            if (starting) WhenUpright(BeginWalkingDrag);
+            if (starting)
+            {
+                dragFromRest = HasSeat || IsGettingUp || activity == Activity.FloorRest;
+                WhenUpright(BeginWalkingDrag);
+            }
         }
 
         private void BeginWalkingDrag()
@@ -370,9 +376,11 @@ namespace IslaDesktop
             if (!isDrag) return;
             walkDistance = 0;
             lastDragFrame = clock.Elapsed.TotalSeconds;
-            lastTravel = lastDragFrame - .016;
+            lastTravel = lastDragFrame - (dragFromRest ? .16 : .016);
+            pickupStarted = lastDragFrame;
+            catchingUpDrag = dragFromRest && (dragTarget - root).Length > 1;
             StartReaction(Activity.Drag);
-            if (releasedBeforeUpright.HasValue) FinishDrag(releasedBeforeUpright.Value);
+            if (releasedBeforeUpright.HasValue && !catchingUpDrag) FinishDrag(releasedBeforeUpright.Value);
         }
 
         private void AdvanceDrag(double now, bool snap = false)
@@ -380,19 +388,32 @@ namespace IslaDesktop
             double elapsed = Limit(now - lastDragFrame, 0, .04);
             lastDragFrame = now;
             var delta = dragTarget - root;
-            var placed = snap || delta.Length < .65 ? dragTarget :
-                root + delta * (1 - Math.Exp(-elapsed / .014));
+            double length = delta.Length;
+            if (length < 1) catchingUpDrag = false;
+            double follow = 1 - Math.Exp(-elapsed / (catchingUpDrag ? .09 : .014));
+            if (catchingUpDrag)
+            {
+                double speed = (48 + 460 * Smooth((now - pickupStarted) / .26)) * SizeScale;
+                follow = Math.Min(follow, speed * elapsed / length);
+            }
+            var placed = snap || length < .65 ? dragTarget : root + delta * follow;
             double distance = (placed - root).Length;
             if (distance > 0)
             {
-                if (now - lastTravel > .16)
+                double step = distance;
+                if (dragFromRest)
+                    step = Math.Abs(lastCursor.X - press.X) > 1 ? Math.Abs(placed.X - root.X) : 0;
+                if (step >= (dragFromRest ? .12 : 0))
                 {
-                    since = now;
-                    walkDistance = 0;
-                    reactionStart = drawnPose;
+                    if (now - lastTravel > .16)
+                    {
+                        since = now;
+                        walkDistance = 0;
+                        reactionStart = drawnPose;
+                    }
+                    walkDistance += Math.Min(step / SizeScale, elapsed * WalkSpeed);
+                    lastTravel = now;
                 }
-                walkDistance += Math.Min(distance / SizeScale, elapsed * WalkSpeed);
-                lastTravel = now;
                 Place(placed);
             }
         }
@@ -465,7 +486,7 @@ namespace IslaDesktop
             captured = false;
             if (isDrag)
             {
-                if (activity == Activity.Drag) FinishDrag(click);
+                if (activity == Activity.Drag && !catchingUpDrag) FinishDrag(click);
                 else releasedBeforeUpright = click;
             }
             else if (click)
@@ -484,7 +505,8 @@ namespace IslaDesktop
             if (drop && SettleDrop(surfaces.Snapshot(), surfaces.ScreenBounds().ToArray())) return;
 
             double now = clock.Elapsed.TotalSeconds;
-            double strength = WalkStrength(now - since, now - lastTravel);
+            double strength = dragFromRest ? drawnWalkStrength : WalkStrength(now - since, now - lastTravel);
+            recoveryArmSwing = dragFromRest ? drawnArmSwing : 1;
             Place(dragTarget);
             StartReaction(Activity.Idle);
             walkRecoveryStrength = strength;
@@ -645,7 +667,16 @@ namespace IslaDesktop
             riseDirection = null;
             riseStartFrame = character.Source as DrawingImage;
             riseOrigin = root;
+            SetRiseGround(riseFrom == 1 ? motion.At(seatPose, seatPose, 0) : riseStartFrame);
             StartReaction(Activity.RiseSeat);
+        }
+
+        private void SetRiseGround(DrawingImage frame)
+        {
+            double foot = frame == null ? MotionFrames.AnchorY : MotionFrames.VisibleBounds(frame).Bottom;
+            var monitor = surfaces.ScreenBounds().FirstOrDefault(screen => screen.Contains(riseOrigin));
+            double bottom = monitor.IsEmpty || monitor.Height == 0 ? double.PositiveInfinity : monitor.Bottom - .5;
+            riseGround = Math.Min(riseOrigin.Y + (foot - MotionFrames.AnchorY) * SizeScale, bottom);
         }
 
         private void FinishUpright()
@@ -823,6 +854,7 @@ namespace IslaDesktop
             seatStartFrame = character.Source as DrawingImage;
             seatWalkPhase = drawnWalkPhase;
             seatWalkStrength = drawnPose == Pose.Contact ? drawnWalkStrength : 0;
+            seatArmSwing = drawnArmSwing;
             StartReaction(Activity.SettleSeat);
             perch = surface.Handle;
             SetTaskbarPerch(surface.IsTaskbar);
@@ -887,7 +919,9 @@ namespace IslaDesktop
             switch (activity)
             {
                 case Activity.Drag:
-                    DrawWalk(walkDistance / WalkCycle.CycleDistance, t, time - lastTravel);
+                    if (captured || releasedBeforeUpright.HasValue) AdvanceDrag(time);
+                    DrawWalk(walkDistance / WalkCycle.CycleDistance, time - since, time - lastTravel);
+                    if (!catchingUpDrag && releasedBeforeUpright.HasValue) FinishDrag(releasedBeforeUpright.Value);
                     break;
                 case Activity.SettleSeat:
                     TickSeatEntry(time, t);
@@ -967,7 +1001,7 @@ namespace IslaDesktop
             if (elapsed < gather)
             {
                 var frame = seatWalkStrength > 0
-                    ? motion.WalkingAt(seatWalkPhase, seatWalkStrength * (1 - Smooth(elapsed / gather)))
+                    ? motion.WalkingAt(seatWalkPhase, seatWalkStrength * (1 - Smooth(elapsed / gather)), seatArmSwing)
                     : seatStartFrame;
                 Draw(Pose.Contact, Pose.Contact, 1, 0, 0, frame);
                 return;
@@ -995,6 +1029,7 @@ namespace IslaDesktop
                 {
                     riseWaking = false;
                     riseStartFrame = awakeFrame;
+                    SetRiseGround(awakeFrame);
                     since = time;
                 }
                 return;
@@ -1016,17 +1051,20 @@ namespace IslaDesktop
             // Mid-sit and profile exits keep their displayed direction.
             if (!riseDirection.HasValue)
                 riseDirection = seatPose == Pose.SitFront && riseFrom == 1 && WaitingToDrag ? facingLeft : riseLeft;
-            // Let the supporting hand and hips clear the sill before following the pointer.
-            if (isDrag && WaitingToDrag)
-                Place(riseOrigin + (dragTarget - riseOrigin) * (.82 * Smooth((raised - .41 * riseFrom) / .59)));
             if (remaining > 0)
             {
-                Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, remaining), riseDirection.Value);
+                var frame = riseFrom == 1 ? motion.SeatRiseAt(seatPose, raised) : motion.SeatEntryAt(seatPose, remaining);
+                double offset = (riseGround - riseOrigin.Y) / SizeScale + MotionFrames.AnchorY - MotionFrames.VisibleBounds(frame).Bottom;
+                Draw(seatPose, seatPose, 1, 0, offset, frame, riseDirection.Value);
                 return;
             }
 
             bool standingLeft = riseDirection.Value;
-            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), standingLeft);
+            var standing = motion.WalkingAt(0, 0);
+            double standingFoot = (MotionFrames.VisibleBounds(standing).Bottom - MotionFrames.AnchorY) * SizeScale;
+            double footShift = riseFrom == 1 && seatPose != Pose.SitFront ? SideSeatFootOffset * SizeScale : 0;
+            Place(new Point(riseOrigin.X + (standingLeft ? -footShift : footShift), riseGround - standingFoot));
+            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, standing, standingLeft);
             drawnWalkPhase = drawnWalkStrength = 0;
             riseStartFrame = null;
             if (WaitingToDrag && facingLeft == standingLeft) FinishUpright();
@@ -1068,8 +1106,10 @@ namespace IslaDesktop
         private void DrawWalk(double cycles, double time, double stoppedFor)
         {
             drawnWalkPhase = cycles;
-            drawnWalkStrength = WalkStrength(time, stoppedFor);
-            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(cycles, drawnWalkStrength));
+            bool firstSteps = activity == Activity.Drag && dragFromRest;
+            drawnWalkStrength = WalkStrength(firstSteps ? time * .46 : time, stoppedFor);
+            drawnArmSwing = firstSteps ? .14 + .29 * Smooth((walkDistance - 7) / 42) : 1;
+            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(cycles, drawnWalkStrength, drawnArmSwing));
         }
 
         private static double WalkStrength(double time, double stoppedFor)
@@ -1082,7 +1122,7 @@ namespace IslaDesktop
             if (walkRecoveryStrength > 0 && time < .14)
             {
                 var walk = motion.WalkingAt(walkDistance / WalkCycle.CycleDistance,
-                    walkRecoveryStrength * (1 - Smooth(time / .14)));
+                    walkRecoveryStrength * (1 - Smooth(time / .14)), recoveryArmSwing);
                 Draw(Pose.Contact, Pose.Contact, 1, 0, 0, walk);
                 return;
             }

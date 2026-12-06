@@ -77,7 +77,7 @@ namespace IslaDesktop
             public readonly Limb NearLeg, FarLeg, NearArm, FarArm;
             public readonly double Bob, TorsoPitch, HemSwing, TieSwing, HeadLag;
 
-            public Stride(double phase, double strength)
+            public Stride(double phase, double strength, double armSwing = 1)
             {
                 double step = 4 * Math.PI * phase;
                 double cycle = 2 * Math.PI * phase;
@@ -91,8 +91,8 @@ namespace IslaDesktop
                 NearLeg = Leg(phase, new Point(89.1 + hipTurn, 105.8 + Bob), 89.1, strength);
                 FarLeg = Leg(phase + .5, new Point(94.4 - hipTurn, 105.8 + Bob), 94.4, strength);
                 var upperBody = new RotateTransform(TorsoPitch, 91, 105);
-                NearArm = Arm(phase, upperBody.Transform(new Point(87.3, 63)) + new Vector(0, Bob), strength);
-                FarArm = Arm(phase + .5, upperBody.Transform(new Point(96.5, 62.7)) + new Vector(0, Bob), strength);
+                NearArm = Arm(phase, upperBody.Transform(new Point(87.3, 63)) + new Vector(0, Bob), strength * armSwing);
+                FarArm = Arm(phase + .5, upperBody.Transform(new Point(96.5, 62.7)) + new Vector(0, Bob), strength * armSwing);
             }
         }
 
