@@ -126,7 +126,11 @@ namespace IslaDesktop
             double remaining = drowsy ? 1 - Recline : Recline;
             if (remaining == 0) return;
             const double acceleration = 4.6;
-            double limit = floor ? (drowsy ? .89 : .95) : (drowsy ? .69 : .80);
+            // Waking puts weight on the supporting arm before the body can lift faster.
+            double weightOnHand = Math.Max(0, Math.Min(1, (.80 - Recline) / .48));
+            weightOnHand *= weightOnHand * (3 - 2 * weightOnHand);
+            double limit = drowsy ? (floor ? .89 : .69) :
+                (floor ? .69 + .24 * weightOnHand : .65 + .17 * weightOnHand);
             double speed = Math.Min(limit, Math.Sqrt(2 * acceleration * remaining));
             velocity = Math.Min(speed, velocity + acceleration * dt);
             double travel = Math.Min(remaining, velocity * dt);
