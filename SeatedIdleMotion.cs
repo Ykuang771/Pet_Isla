@@ -229,7 +229,7 @@ namespace IslaDesktop
             return pixels;
         }
 
-        internal static Sprite AlignQuarterLegs(Sprite cel, Sprite reference, double amount)
+        internal static Sprite AlignQuarterPose(Sprite cel, Sprite reference, double amount)
         {
             var image = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int width = image.PixelWidth, height = image.PixelHeight, stride = width * 4;
@@ -244,17 +244,30 @@ namespace IslaDesktop
             for (int y = 0; y < height; y++)
             {
                 double registeredY = refY + (y - anchorY) * ratio;
-                if (registeredY <= 201) continue;
+                if (registeredY <= 166) continue;
                 double nearShift = amount * NearLegAlignment(registeredY);
                 double farShift = amount * FarLegAlignment(registeredY);
                 double divide = QuarterDivider(registeredY) + .5 * (nearShift + farShift);
+                double thighBlend = Ease((registeredY - 166) / 18) * Ease((208 - registeredY) / 15);
+                // Follow the inked overlap from the hip towards the knees.
+                double thighDivide = 112 + 24 * Ease((registeredY - 170) / 20);
                 for (int x = 1; x < width - 2; x++)
                 {
                     double registeredX = refX + (x - anchorX) * ratio;
-                    if (registeredX < 96) continue;
-                    double far = Ease((registeredX - divide + 4.5) / 9);
-                    double offset = (nearShift + (farShift - nearShift) * far) / ratio;
-                    CopySample(source, x - offset, y + 2, pixels, (y * width + x) * 4, width, height + 4);
+                    if (registeredX < 79) continue;
+                    double farLeg = Ease((registeredX - divide + 4.5) / 9);
+                    double farThigh = Ease((registeredX - thighDivide + 4) / 8);
+                    // Pin the hips, both hands, and the lower part of the knee
+                    // overlap. Adjust the ends of the thighs above the crease.
+                    double nearKnee = 2.5 * Ease((registeredX - 98) / 28) * (1 - farThigh);
+                    double farKnee = 2.8 * Ease((registeredX - 113) / 26) * Ease((160 - registeredX) / 9) * farThigh;
+                    double innerHem = 2.7 * Ease((registeredX - 81) / 20) * Ease((132 - registeredX) / 17) *
+                        Ease((registeredY - 178) / 17) * Ease((209 - registeredY) / 12);
+                    double dx = nearShift + (farShift - nearShift) * farLeg + amount * thighBlend * (farKnee - nearKnee);
+                    double dy = -amount * thighBlend * innerHem;
+                    if (Math.Abs(dx) < .015 && Math.Abs(dy) < .015) continue;
+                    CopySample(source, x - dx / ratio, y + 2 - dy / ratio, pixels,
+                        (y * width + x) * 4, width, height + 4);
                 }
             }
             var aligned = BitmapSource.Create(width, height, image.DpiX, image.DpiY, PixelFormats.Pbgra32, null, pixels, stride);
