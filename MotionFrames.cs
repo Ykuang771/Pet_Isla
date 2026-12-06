@@ -111,6 +111,13 @@ namespace IslaDesktop
             return walkCycle.Draw(phase, strength, walkCycle.BakeHair(phase, strength));
         }
 
+        public DrawingImage SeatEntryAt(Pose pose, double progress)
+        {
+            var frames = restSequences["entry-" + pose];
+            int index = (int)(Math.Max(0, progress) * frames.Length);
+            return index < frames.Length ? frames[index] : stills[pose];
+        }
+
         public DrawingImage At(Pose a, Pose b, double t)
         {
             if (UsesCompleteDrawing(a, b)) return stills[t < .5 ? a : b];
