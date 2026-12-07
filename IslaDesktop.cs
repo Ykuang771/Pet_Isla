@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.6.0")]
 
 namespace IslaDesktop
 {
@@ -31,6 +31,11 @@ namespace IslaDesktop
         private readonly IdleStage idleStage = new IdleStage();
         private readonly Canvas canvas = new Canvas { ClipToBounds = true };
         private readonly ToolTip caption = new ToolTip { Placement = PlacementMode.Top };
+        private readonly DispatcherTimer pendingPat = new DispatcherTimer {
+            Interval = TimeSpan.FromMilliseconds(Forms.SystemInformation.DoubleClickTime)
+        };
+        private readonly UsagePanel usagePanel;
+        private bool lastPressWasClick, doublePress;
         private readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
         private readonly Forms.NotifyIcon tray;
         private readonly Forms.ToolStripMenuItem focusStatus, foregroundStatus, visibility, sound, pin, sizeMenu;
@@ -112,6 +117,14 @@ namespace IslaDesktop
             canvas.Children.Add(idleStage);
             canvas.Children.Add(character);
             caption.PlacementTarget = character;
+            usagePanel = new UsagePanel(canvas);
+            LocationChanged += delegate { usagePanel.IsOpen = false; };
+            pendingPat.Tick += delegate
+            {
+                pendingPat.Stop();
+                if (HasSeat || IsGettingUp || activity == Activity.FloorRest) Say("嗯……谢谢。", "pat");
+                else Pat();
+            };
             RenderOptions.SetBitmapScalingMode(character, BitmapScalingMode.HighQuality);
             PreviewMouseLeftButtonDown += PointerDown;
             PreviewMouseMove += delegate { if (captured) UpdatePointer(); };
@@ -207,6 +220,7 @@ namespace IslaDesktop
                     Place(Clamp(new Point(planner.Data.X.Value, planner.Data.Y.Value)));
                 else Place(DefaultPosition());
                 SetRendering(interactive && IsVisible);
+                if (interactive) usagePanel.Start();
             };
             IsVisibleChanged += delegate
             {
@@ -219,6 +233,8 @@ namespace IslaDesktop
                 else
                 {
                     caption.IsOpen = false;
+                    pendingPat.Stop();
+                    usagePanel.IsOpen = false;
                     HideInputBadge();
                 }
             };
@@ -233,6 +249,8 @@ namespace IslaDesktop
             Closed += delegate
             {
                 SetRendering(false); scheduler.Stop();
+                pendingPat.Stop();
+                usagePanel.Stop();
                 if (activityInput != null) activityInput.Dispose();
                 if (inputCounter != null) inputCounter.Dispose();
                 planner.Alert -= Alarm;
@@ -265,7 +283,7 @@ namespace IslaDesktop
                 if (activity == Activity.Drag) AdvanceDrag(clock.Elapsed.TotalSeconds);
             }
             Tick();
-            UpdateInputBadge(character.IsMouseOver, clock.Elapsed.TotalSeconds);
+            UpdateInputBadge(DesktopSurfaces.IsWindowAtPoint(windowHandle, Forms.Cursor.Position), clock.Elapsed.TotalSeconds);
         }
 
         private void HideInputBadge()
@@ -276,12 +294,6 @@ namespace IslaDesktop
 
         private void UpdateInputBadge(bool hovered, double now)
         {
-            if (captured || menu.Visible)
-            {
-                HideInputBadge();
-                return;
-            }
-
             if (!hovered)
             {
                 hoverSince = double.NaN;
@@ -303,16 +315,29 @@ namespace IslaDesktop
             inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root));
         }
 
-        internal void VerifyInputBadgeFade(InputCountBadge badge)
+        internal void VerifyInputBadgeHover(InputCountBadge badge, InputCounter counter)
         {
             inputBadge = badge;
+            inputCounter = counter;
             var originalRoot = root;
-            var position = new Point(badge.Left, badge.Top);
             var frame = (Border)badge.Content;
             var label = (TextBlock)frame.Child;
-            var originalText = label.Text;
             try
             {
+                captured = true;
+                UpdateInputBadge(true, 8);
+                if (!badge.IsVisible || frame.Opacity != 1)
+                    throw new InvalidDataException("Capturing a click must not hide the hovered badge");
+                captured = false;
+                UpdateInputBadge(true, 8.1);
+                captured = true;
+                UpdateInputBadge(true, 8.2);
+                captured = false;
+                UpdateInputBadge(true, 8.3);
+                if (!badge.IsVisible || frame.Opacity != 1)
+                    throw new InvalidDataException("Repeated clicks must not restart hover");
+                var position = new Point(badge.Left, badge.Top);
+                var originalText = label.Text;
                 UpdateInputBadge(false, 10);
                 // The character can move while the last visible badge is being held.
                 Place(root + new Vector(-95, -50));
@@ -329,8 +354,10 @@ namespace IslaDesktop
             }
             finally
             {
+                captured = false;
                 HideInputBadge();
                 inputBadge = null;
+                inputCounter = null;
                 Place(originalRoot);
             }
         }
@@ -444,6 +471,9 @@ namespace IslaDesktop
             caption.IsOpen = false;
             if (idleStage.Visibility == Visibility.Visible) StartReaction(Activity.Idle);
             if (!Mouse.Capture(this, CaptureMode.Element)) return;
+            doublePress = lastPressWasClick && e.ClickCount == 2;
+            lastPressWasClick = false;
+            if (doublePress) pendingPat.Stop();
             BeginDrag(CursorPoint());
             e.Handled = true;
         }
@@ -516,8 +546,11 @@ namespace IslaDesktop
             if (!captured) return;
             UpdatePointer();
             bool head = e.GetPosition(character).Y < 70 * displayScale;
-            EndPointer(true, head);
+            bool showUsage = !isDrag && doublePress;
+            lastPressWasClick = !isDrag && !doublePress;
+            EndPointer(true, head && !showUsage);
             Mouse.Capture(null);
+            if (showUsage) usagePanel.ShowBeside(new Rect(Left, Top, Width, Height), surfaces.WorkingArea(root));
             e.Handled = true;
         }
 
@@ -585,9 +618,7 @@ namespace IslaDesktop
             else if (click)
             {
                 RecordInput();
-                if (head && (HasSeat || IsGettingUp || activity == Activity.FloorRest)) Say("嗯……谢谢。", "pat");
-                else if (head) Pat();
-                else Say("我在这里。", "touch");
+                if (head) pendingPat.Start();
             }
         }
 
@@ -1546,7 +1577,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1766,9 +1797,21 @@ namespace IslaDesktop
                     Math.Abs(badgeWindow.Top - actualBounds.Bottom - 4) > 1 ||
                     actualBounds.IntersectsWith(new Rect(badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight)))
                     throw new InvalidDataException(string.Format("Native input badge display: pet {0}, feet {1}, badge ({2}, {3}, {4}, {5}), visible {6}, active {7}, work area {8}", actualBounds, feetCenter, badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight, badgeWindow.IsVisible, badgeWindow.IsActive, SystemParameters.WorkArea));
-                pet.VerifyInputBadgeFade(badgeWindow);
+                var seed = new SavedStats();
+                seed.Total.Keyboard = 795511;
+                StatsStore.Save(path, seed, history);
+                using (var counter = new InputCounter(path, history, mutex))
+                {
+                    counter.RefreshTotal();
+                    pet.VerifyInputBadgeHover(badgeWindow, counter);
+                }
             }
-            finally { badgeWindow.Close(); pet.Hide(); }
+            finally
+            {
+                badgeWindow.Close();
+                pet.Hide();
+                if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            }
         }
 
         private static void VerifyTaskbarLayer()

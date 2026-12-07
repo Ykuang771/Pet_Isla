@@ -320,6 +320,7 @@ namespace IslaDesktop
         private struct NativeRect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr parent);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Drawing.Point point);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr handle, StringBuilder title, int capacity);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr handle, StringBuilder name, int capacity);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
@@ -339,6 +340,12 @@ namespace IslaDesktop
         private ScreenSurface foreground;
         public double ScaleX = 1;
         public double ScaleY = 1;
+
+        public static bool IsWindowAtPoint(IntPtr window, Drawing.Point point)
+        {
+            // The layered window hit test follows the sprite's alpha and ignores mouse capture.
+            return window != IntPtr.Zero && WindowFromPoint(point) == window;
+        }
 
         public static void KeepAboveTaskbar(IntPtr pet, IntPtr taskbar)
         {
