@@ -14,11 +14,11 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.30.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
 
 namespace IslaDesktop
 {
-    internal enum Activity { Idle, Drag, SettleSeat, Sit, FloorRest, Jump, Approach, Climb, Dance, Pat, Food }
+    internal enum Activity { Idle, Drag, SettleSeat, Sit, RiseSeat, TurnUpright, FloorRest, Jump, Approach, Climb, Dance, Pat, Food }
 
     internal sealed class IslaWindow : Window
     {
@@ -54,9 +54,21 @@ namespace IslaDesktop
         private const double SeatGatherSeconds = .10;
         private const double SeatEntrySeconds = .50;
         private const double SeatLoweringSeconds = .26;
+        private const double SeatRiseSeconds = .42;
+        private const double UprightTurnSeconds = .27;
+        private const double StandingTurnPhase = .28;
         private double drawnWalkPhase, drawnWalkStrength, seatWalkPhase, seatWalkStrength;
         private DrawingImage seatStartFrame;
         private bool mirrorFrontSeat;
+        private double seatEntryProgress, riseFrom;
+        private bool riseLeft, riseWaking;
+        private bool? riseDirection;
+        private bool turnLeft;
+        private double turnStart, turnTarget, turnPhase;
+        private DrawingImage riseStartFrame;
+        private Point riseOrigin;
+        private Action afterUpright;
+        private bool? releasedBeforeUpright;
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
         private Point floorOrigin;
         private Rect dragArea, floorArea;
@@ -70,7 +82,7 @@ namespace IslaDesktop
         private Pose jumpStartPose = Pose.Idle;
         private Pose seatPose = Pose.Sit;
         private double standingInput, floorShift;
-        private bool floorPreviewRequested;
+        private bool floorPreviewRequested, floorFacingLeft;
         private Pose drawnPose = Pose.Idle, reactionStart = Pose.Idle;
         private Point approachStart, climbStart;
         private double approachDuration, climbTop;
@@ -124,8 +136,8 @@ namespace IslaDesktop
             menu.Items.Add(new Forms.ToolStripSeparator());
             Add(menu.Items, "坐到最近的窗口顶边", SitNearby);
             Add(menu.Items, "跳到另一扇窗口", SitNearby);
-            Add(menu.Items, "攀墙", ClimbWall);
-            Add(menu.Items, "跳舞", delegate { StartReaction(Activity.Dance); });
+            Add(menu.Items, "攀墙", delegate { WhenUpright(ClimbWall); });
+            Add(menu.Items, "跳舞", delegate { WhenUpright(() => StartReaction(Activity.Dance)); });
             Add(menu.Items, "摸摸头", Pat);
             var food = Add(menu.Items, "投喂", null);
             Add(food.DropDownItems, "热茶", delegate { Feed(true, "谢谢。茶的温度刚刚好。"); });
@@ -250,7 +262,7 @@ namespace IslaDesktop
             if (captured)
             {
                 UpdatePointer();
-                if (isDrag) AdvanceDrag(clock.Elapsed.TotalSeconds);
+                if (activity == Activity.Drag) AdvanceDrag(clock.Elapsed.TotalSeconds);
             }
             Tick();
             UpdateInputBadge(character.IsMouseOver, clock.Elapsed.TotalSeconds);
@@ -365,7 +377,7 @@ namespace IslaDesktop
         {
             planner.Data.SizePercent = percent;
             ApplySize(SizeScale);
-            Place(activity == Activity.Sit || activity == Activity.FloorRest ? root : Clamp(root));
+            Place(HasSeat || IsGettingUp || activity == Activity.FloorRest ? root : Clamp(root));
             if (activity == Activity.FloorRest) SetFloorShift();
             SavePosition();
             nextPerchCheck = 0;
@@ -385,7 +397,10 @@ namespace IslaDesktop
             return new Point(area.Right - 105, area.Bottom - InputCountBadge.StandingClearance);
         }
 
-        private void GoHome() { Place(DefaultPosition()); StartReaction(Activity.Idle); SavePosition(); }
+        private void GoHome()
+        {
+            WhenUpright(delegate { Place(DefaultPosition()); StartReaction(Activity.Idle); SavePosition(); });
+        }
 
         private void SavePosition()
         {
@@ -437,6 +452,7 @@ namespace IslaDesktop
         {
             captured = true;
             isDrag = false;
+            releasedBeforeUpright = null;
             lastCursor = press = point;
             dragTarget = pressRoot = root;
             lastDragFrame = clock.Elapsed.TotalSeconds;
@@ -453,18 +469,24 @@ namespace IslaDesktop
             if (cursor == lastCursor) return;
             var change = cursor - press;
             if (!isDrag && change.Length < 4) return;
-            if (!isDrag)
-            {
-                isDrag = true;
-                walkDistance = 0;
-                lastTravel = clock.Elapsed.TotalSeconds - .016;
-                StartReaction(Activity.Drag);
-            }
+            bool starting = !isDrag;
+            isDrag = true;
             var delta = cursor - lastCursor;
             if (Math.Abs(delta.X) >= 1) facingLeft = delta.X < 0;
             if (!dragArea.Contains(cursor)) dragArea = surfaces.WorkingArea(cursor);
             dragTarget = Clamp(pressRoot + change, dragArea);
             lastCursor = cursor;
+            if (starting) WhenUpright(BeginWalkingDrag);
+        }
+
+        private void BeginWalkingDrag()
+        {
+            if (!isDrag) return;
+            walkDistance = 0;
+            lastDragFrame = clock.Elapsed.TotalSeconds;
+            lastTravel = lastDragFrame - .016;
+            StartReaction(Activity.Drag);
+            if (releasedBeforeUpright.HasValue) FinishDrag(releasedBeforeUpright.Value);
         }
 
         private void AdvanceDrag(double now, bool snap = false)
@@ -557,24 +579,30 @@ namespace IslaDesktop
             captured = false;
             if (isDrag)
             {
-                isDrag = false;
-                if (!click || !SettleDrop(surfaces.Snapshot(), surfaces.ScreenBounds().ToArray()))
-                {
-                    double now = clock.Elapsed.TotalSeconds;
-                    double strength = WalkStrength(now - since, now - lastTravel);
-                    Place(dragTarget);
-                    StartReaction(Activity.Idle);
-                    walkRecoveryStrength = strength;
-                    SavePosition();
-                }
+                if (activity == Activity.Drag) FinishDrag(click);
+                else releasedBeforeUpright = click;
             }
             else if (click)
             {
                 RecordInput();
-                if (head && (activity == Activity.Sit || activity == Activity.FloorRest)) Say("嗯……谢谢。", "pat");
+                if (head && (HasSeat || IsGettingUp || activity == Activity.FloorRest)) Say("嗯……谢谢。", "pat");
                 else if (head) Pat();
                 else Say("我在这里。", "touch");
             }
+        }
+
+        private void FinishDrag(bool drop)
+        {
+            isDrag = false;
+            releasedBeforeUpright = null;
+            if (drop && SettleDrop(surfaces.Snapshot(), surfaces.ScreenBounds().ToArray())) return;
+
+            double now = clock.Elapsed.TotalSeconds;
+            double strength = WalkStrength(now - since, now - lastTravel);
+            Place(dragTarget);
+            StartReaction(Activity.Idle);
+            walkRecoveryStrength = strength;
+            SavePosition();
         }
 
         private bool SettleDrop(SurfaceStack stack, Rect[] screens)
@@ -606,6 +634,7 @@ namespace IslaDesktop
 
         internal void VerifyDropAndPerformance()
         {
+            StartReaction(Activity.Idle);
             var screen = surfaces.ScreenBounds().First();
             double x = screen.Left + screen.Width / 2;
             double y = screen.Top + 250;
@@ -621,6 +650,7 @@ namespace IslaDesktop
             if (root.X <= seatOrigin.X || root.X >= seatTarget.X || activity != Activity.SettleSeat)
                 throw new InvalidDataException("Drag drop must animate to the window edge");
             captured = isDrag = false;
+            StartReaction(Activity.Idle);
             var bar = new ScreenSurface(new IntPtr(52), new Rect(screen.Left, screen.Bottom - 48, screen.Width, 48), true, true);
             Place(new Point(x - 85, screen.Bottom - 165));
             BeginDrag(root - new Vector(0, 105));
@@ -691,7 +721,7 @@ namespace IslaDesktop
             previewPerformance = null;
             since = clock.Elapsed.TotalSeconds;
             if (next == Activity.Sit) seatedRest.Reset(since);
-            else
+            else if (next != Activity.RiseSeat)
             {
                 perch = IntPtr.Zero;
                 SetTaskbarPerch(false);
@@ -705,6 +735,53 @@ namespace IslaDesktop
             floorPreviewRequested = false;
             seatedRest.Input(standingInput);
             if (mouse && taskbarPerch) nextPerchCheck = 0;
+        }
+
+        private bool IsGettingUp { get { return activity == Activity.RiseSeat || activity == Activity.TurnUpright; } }
+
+        private bool WaitingToDrag { get { return afterUpright == (Action)BeginWalkingDrag; } }
+
+        private void WhenUpright(Action next)
+        {
+            if (!HasSeat && !IsGettingUp && activity != Activity.FloorRest)
+            {
+                next();
+                return;
+            }
+            afterUpright = next;
+            seatedRest.Input(clock.Elapsed.TotalSeconds);
+            if (!HasSeat) return;
+
+            var mirror = character.RenderTransform as ScaleTransform;
+            riseLeft = mirror == null ? facingLeft : mirror.ScaleX < 0;
+            riseFrom = activity == Activity.Sit ? 1 : seatEntryProgress;
+            riseWaking = activity == Activity.Sit && seatedRest.Recline > 0;
+            riseDirection = null;
+            riseStartFrame = character.Source as DrawingImage;
+            riseOrigin = root;
+            StartReaction(Activity.RiseSeat);
+        }
+
+        private void FinishUpright()
+        {
+            var next = afterUpright;
+            afterUpright = null;
+            StartReaction(Activity.Idle);
+            if (next != null) next();
+        }
+
+        private void BeginUprightTurn(double start, bool left)
+        {
+            turnLeft = left;
+            turnPhase = turnStart = start;
+            turnTarget = UprightTurnTarget();
+            StartReaction(Activity.TurnUpright);
+        }
+
+        private double UprightTurnTarget()
+        {
+            if (!WaitingToDrag) return StandingTurnPhase;
+            return facingLeft == turnLeft ? 0 : 1;
         }
 
         private void UpdateTopmost() { Topmost = planner.Data.AlwaysOnTop || taskbarPerch; }
@@ -749,7 +826,7 @@ namespace IslaDesktop
                         return x.HasValue ? Tuple.Create(surface, new Point(x.Value, surface.Frame.Top)) : null;
                     }).Where(candidate => candidate != null).OrderBy(candidate => (candidate.Item2 - root).LengthSquared).FirstOrDefault();
                 if (target == null) continue;
-                BeginJump(target.Item1, target.Item2, pose);
+                WhenUpright(() => BeginJump(target.Item1, target.Item2, pose));
                 return;
             }
             Caption("窗沿被挡住，或艾拉坐下后会超出屏幕。");
@@ -790,13 +867,18 @@ namespace IslaDesktop
 
         private void TickSeat(double time)
         {
+            AdvanceSeatRest(time);
+            Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
+                seatPose == Pose.SitFront ? (bool?)mirrorFrontSeat : null);
+        }
+
+        private void AdvanceSeatRest(double time)
+        {
             bool front = seatPose == Pose.SitFront;
-            bool canRecline = activityInput != null && activityInput.Registered;
+            bool canRecline = activity == Activity.Sit && activityInput != null && activityInput.Registered;
             if (front) seatedRest.AdvanceFront(time, canRecline);
             else if (seatPose == Pose.SitSide) seatedRest.AdvanceProfile(time, canRecline);
             else seatedRest.AdvanceQuarter(time, canRecline);
-            Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
-                front ? (bool?)mirrorFrontSeat : null);
         }
 
         private void BeginFloorRest()
@@ -810,6 +892,7 @@ namespace IslaDesktop
                 return;
             }
             floorOrigin = root;
+            floorFacingLeft = facingLeft;
             StartReaction(Activity.FloorRest);
             SetFloorShift();
             seatedRest.BeginFloorRest(since);
@@ -817,7 +900,7 @@ namespace IslaDesktop
 
         private void SetFloorShift()
         {
-            var bounds = SillGeometry.SeatFootprint(motion.FloorRestBounds, displayScale, facingLeft);
+            var bounds = SillGeometry.SeatFootprint(motion.FloorRestBounds, displayScale, floorFacingLeft);
             floorArea = surfaces.WorkingArea(floorOrigin);
             floorShift = Limit(floorOrigin.X, floorArea.Left - bounds.Left, floorArea.Right - bounds.Right) - floorOrigin.X;
         }
@@ -825,6 +908,11 @@ namespace IslaDesktop
         private void PreviewSeatedRest()
         {
             if (!IsVisible) Show();
+            if (IsGettingUp || activity == Activity.FloorRest)
+            {
+                WhenUpright(PreviewSeatedRest);
+                return;
+            }
             if (!HasSeat)
             {
                 seatPose = SeatOptions().First();
@@ -834,8 +922,7 @@ namespace IslaDesktop
             if (activity != Activity.Sit) StartReaction(Activity.Sit);
             nextPerchCheck = 0;
             double now = clock.Elapsed.TotalSeconds;
-            CheckPerch(now);
-            if (activity != Activity.Sit) StartReaction(Activity.Sit);
+            CheckPerch(now, false);
             if (perch == IntPtr.Zero) PlaceLooseSeat();
             seatedRest.Preview(now);
         }
@@ -845,6 +932,7 @@ namespace IslaDesktop
             seatPose = pose;
             seatOrigin = root;
             seatTarget = target;
+            seatEntryProgress = 0;
             mirrorFrontSeat = pose == Pose.SitFront && facingLeft;
             seatStartFrame = character.Source as DrawingImage;
             seatWalkPhase = drawnWalkPhase;
@@ -855,7 +943,7 @@ namespace IslaDesktop
             perchOffset = target.X - surface.Frame.Left;
         }
 
-        private void CheckPerch(double time)
+        private void CheckPerch(double time, bool riseOnLost = true)
         {
             if (perch == IntPtr.Zero || time < nextPerchCheck) return;
             nextPerchCheck = time + .09;
@@ -864,10 +952,18 @@ namespace IslaDesktop
             var screens = surfaces.ScreenBounds().ToArray();
             if (surface != null && surface.IsTaskbar)
                 surface = SillGeometry.BottomTaskbarSeat(surface, screens);
-            if (surface == null) { Place(Clamp(root)); StartReaction(Activity.Idle); return; }
-            var x = stack.NearestExposed(surface, surface.Frame.Left + perchOffset, SeatFootprint(seatPose, facingLeft, mirrorFrontSeat),
-                screens, double.NegativeInfinity, double.PositiveInfinity);
-            if (!x.HasValue) { Place(Clamp(root)); StartReaction(Activity.Idle); return; }
+            var x = surface == null ? null : stack.NearestExposed(surface, surface.Frame.Left + perchOffset,
+                SeatFootprint(seatPose, facingLeft, mirrorFrontSeat), screens, double.NegativeInfinity, double.PositiveInfinity);
+            if (!x.HasValue)
+            {
+                if (riseOnLost) WhenUpright(delegate { Place(Clamp(root)); SavePosition(); });
+                else
+                {
+                    perch = IntPtr.Zero;
+                    SetTaskbarPerch(false);
+                }
+                return;
+            }
             SetTaskbarPerch(surface.IsTaskbar);
             perchOffset = x.Value - surface.Frame.Left;
             Place(new Point(x.Value, surface.SeatY));
@@ -914,21 +1010,31 @@ namespace IslaDesktop
                     CheckPerch(time);
                     if (activity == Activity.Sit) TickSeat(time);
                     break;
+                case Activity.RiseSeat:
+                    TickSeatRise(time, t);
+                    break;
+                case Activity.TurnUpright:
+                    TickUprightTurn(time, t);
+                    break;
                 case Activity.FloorRest:
                     seatedRest.Advance(time, false, false, true);
                     double progress = seatedRest.Recline;
                     var floorFrame = motion.FloorRestingAt(progress);
                     // Keep the room made by earlier cels so a narrowing pose
                     // cannot pull the window back before the next wider cel.
-                    var footprint = SillGeometry.SeatFootprint(motion.FloorClearanceAt(progress), displayScale, facingLeft);
+                    var footprint = SillGeometry.SeatFootprint(motion.FloorClearanceAt(progress), displayScale, floorFacingLeft);
                     double preferredX = floorOrigin.X + floorShift * Smooth((progress - .40) / .46);
                     double pixelMargin = .5 / surfaces.ScaleX;
                     double visibleX = Limit(preferredX, floorArea.Left - footprint.Left + pixelMargin,
                         floorArea.Right - footprint.Right - pixelMargin);
                     var floorPosition = new Point(visibleX, floorOrigin.Y);
                     if (root != floorPosition) Place(floorPosition);
-                    Draw(Pose.Idle, Pose.Lie, progress, 0, 0, floorFrame);
-                    if (progress == 0 && t > .09) StartReaction(Activity.Idle);
+                    Draw(Pose.Idle, Pose.Lie, progress, 0, 0, floorFrame, floorFacingLeft);
+                    if (progress == 0 && (t > .09 || afterUpright != null))
+                    {
+                        if (WaitingToDrag) BeginUprightTurn(StandingTurnPhase, floorFacingLeft);
+                        else FinishUpright();
+                    }
                     break;
                 case Activity.Jump:
                     TickJump(t);
@@ -980,15 +1086,97 @@ namespace IslaDesktop
                 Draw(Pose.Contact, Pose.Contact, 1, 0, 0, frame);
                 return;
             }
-            double progress = (elapsed - gather) / (SeatEntrySeconds - SeatGatherSeconds);
-            Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, progress));
-            if (progress < 1) return;
+            seatEntryProgress = Limit((elapsed - gather) / (SeatEntrySeconds - SeatGatherSeconds), 0, 1);
+            Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, seatEntryProgress));
+            if (seatEntryProgress < 1) return;
 
             seatStartFrame = null;
             nextPerchCheck = 0;
             StartReaction(Activity.Sit);
             CheckPerch(time);
             SavePosition();
+        }
+
+        private void TickSeatRise(double time, double elapsed)
+        {
+            if (taskbarPerch) DesktopSurfaces.KeepAboveTaskbar(windowHandle, perch);
+            if (riseWaking)
+            {
+                AdvanceSeatRest(time);
+                var awakeFrame = motion.SeatedAt(seatPose, seatedRest);
+                Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, awakeFrame, riseLeft);
+                if (seatedRest.Recline == 0)
+                {
+                    riseWaking = false;
+                    riseStartFrame = awakeFrame;
+                    since = time;
+                }
+                return;
+            }
+
+            double brace = riseFrom == 1 ? .11 : .033;
+            if (elapsed < brace)
+            {
+                var first = riseFrom == 1 && elapsed >= .018
+                    ? motion.SeatBracingAt(seatPose, seatedRest, Smooth((elapsed - .018) / (brace - .018)))
+                    : riseStartFrame;
+                Draw(seatPose, seatPose, 1, 0, 0, first, riseLeft);
+                return;
+            }
+
+            double raised = (elapsed - brace) / SeatRiseSeconds;
+            double remaining = riseFrom - raised;
+            // A fully frontal seat can turn directly toward the new step.
+            // Mid-sit and profile exits keep their displayed direction.
+            if (!riseDirection.HasValue)
+                riseDirection = seatPose == Pose.SitFront && riseFrom == 1 && WaitingToDrag ? facingLeft : riseLeft;
+            // Let the supporting hand and hips clear the sill before following the pointer.
+            if (isDrag && WaitingToDrag)
+                Place(riseOrigin + (dragTarget - riseOrigin) * (.82 * Smooth((raised - .41 * riseFrom) / .59)));
+            if (remaining > 0)
+            {
+                Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, remaining), riseDirection.Value);
+                return;
+            }
+
+            bool standingLeft = riseDirection.Value;
+            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), standingLeft);
+            drawnWalkPhase = drawnWalkStrength = 0;
+            riseStartFrame = null;
+            if (WaitingToDrag && facingLeft == standingLeft) FinishUpright();
+            else BeginUprightTurn(0, standingLeft);
+        }
+
+        private void TickUprightTurn(double time, double elapsed)
+        {
+            double target = UprightTurnTarget();
+            if (target != turnTarget)
+            {
+                turnStart = turnPhase;
+                turnTarget = target;
+                since = time;
+                elapsed = 0;
+            }
+
+            double duration = Math.Abs(target - turnStart) * UprightTurnSeconds;
+            if (elapsed < duration)
+            {
+                turnPhase = turnStart + (target - turnStart) * Smooth(elapsed / duration);
+                var drawing = elapsed < .012 ? character.Source as DrawingImage : motion.UprightTurnAt(turnPhase);
+                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, drawing, turnLeft);
+                return;
+            }
+            if (WaitingToDrag)
+            {
+                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), facingLeft);
+                drawnWalkPhase = drawnWalkStrength = 0;
+            }
+            else
+            {
+                facingLeft = turnLeft;
+                Draw(Pose.Idle, 0, 0);
+            }
+            FinishUpright();
         }
 
         private void DrawWalk(double cycles, double time, double stoppedFor)
@@ -1033,9 +1221,12 @@ namespace IslaDesktop
 
         private void PreviewPerformance(IdlePerformance scene)
         {
-            if (activity == Activity.Sit || activity == Activity.SettleSeat) Place(Clamp(root));
-            StartReaction(Activity.Idle);
-            previewPerformance = scene;
+            WhenUpright(delegate
+            {
+                Place(Clamp(root));
+                StartReaction(Activity.Idle);
+                previewPerformance = scene;
+            });
         }
 
         private void DrawPerformance(IdlePerformance scene, double time)
@@ -1164,7 +1355,7 @@ namespace IslaDesktop
             if (!motion.Connects(first, next)) first = Pose.Idle;
             var frame = alternate ?? motion.At(first, next, progress);
             if (character.Source != frame) character.Source = frame;
-            if (activity == Activity.Jump || activity == Activity.Sit || activity == Activity.SettleSeat || activity == Activity.Drag)
+            if (activity == Activity.Jump || HasSeat || IsGettingUp || activity == Activity.Drag)
             {
                 if (displayScale != SizeScale)
                 {
@@ -1199,8 +1390,17 @@ namespace IslaDesktop
             Place(root);
         }
 
-        private void Pat() { StartReaction(Activity.Pat); Say("嗯……谢谢。", "pat"); }
-        private void Feed(bool tea, string chinese) { servingTea = tea; StartReaction(Activity.Food); Say(chinese, tea ? "tea" : "biscuit"); }
+        private void Pat()
+        {
+            if (HasSeat || IsGettingUp || activity == Activity.FloorRest) RecordInput();
+            else StartReaction(Activity.Pat);
+            Say("嗯……谢谢。", "pat");
+        }
+
+        private void Feed(bool tea, string chinese)
+        {
+            WhenUpright(delegate { servingTea = tea; StartReaction(Activity.Food); Say(chinese, tea ? "tea" : "biscuit"); });
+        }
 
         private void Caption(string text)
         {
@@ -1346,7 +1546,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleep entry, immediate wake and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1391,16 +1591,21 @@ namespace IslaDesktop
             double halfway = rest.Recline;
             if (halfway <= .2 || halfway >= .9) throw new InvalidDataException("Reclining timeline");
             rest.Input(54.54);
-            if (rest.Recline != 0) throw new InvalidDataException("Interrupted sleep entry must wake immediately");
+            rest.Advance(54.55, true);
+            if (rest.Recline > halfway || halfway - rest.Recline > .03)
+                throw new InvalidDataException("Reversing from the current drawing");
             for (int i = 1; i <= 150; i++)
             {
+                double before = rest.Recline;
                 rest.Advance(54.55 + i / 60d, true);
-                if (rest.Recline != 0) throw new InvalidDataException("Wake must not replay recline frames");
+                if (rest.Recline > before) throw new InvalidDataException("Waking must move toward the seated pose");
             }
+            if (rest.Recline != 0) throw new InvalidDataException("Return to the same seated pose");
             for (int i = 0; i <= 300; i++) rest.Advance(84.54 + i / 60d, true);
             if (rest.Recline != 1) throw new InvalidDataException("Recline completes");
             rest.Input(89.55);
-            if (rest.Recline != 0) throw new InvalidDataException("A settled lie must wake immediately");
+            for (int i = 0; i <= 150; i++) rest.Advance(89.55 + i / 60d, true);
+            if (rest.Recline != 0) throw new InvalidDataException("Wake from a settled lie");
 
             rest.Reset(0);
             rest.Preview(0);
@@ -1410,7 +1615,8 @@ namespace IslaDesktop
             for (int i = 39; i <= 300; i++) rest.Advance(i / 60d, false);
             if (rest.Recline != 1) throw new InvalidDataException("Preview bypasses the normal idle wait");
             rest.Input(5);
-            if (rest.Recline != 0) throw new InvalidDataException("Input exits a sleep preview immediately");
+            for (int i = 301; i <= 450; i++) rest.Advance(i / 60d, false);
+            if (rest.Recline != 0) throw new InvalidDataException("Input exits a sleep preview");
 
             if (motion.FloorRestingAt(0) != motion.At(Pose.Idle, Pose.Idle, 0) ||
                 motion.FloorRestingAt(.4) == motion.FloorRestingAt(1) ||
@@ -1434,7 +1640,8 @@ namespace IslaDesktop
             for (int i = 1; i <= 160; i++) rest.Advance(i / 60d, false, false, true);
             if (rest.Recline != 1) throw new InvalidDataException("Standing sleep completes");
             rest.Input(3);
-            if (rest.Recline != 0) throw new InvalidDataException("Floor sleep must wake directly to standing");
+            for (int i = 181; i <= 300; i++) rest.Advance(i / 60d, false, false, true);
+            if (rest.Recline != 0) throw new InvalidDataException("Standing sleep wakes back to standing");
 
             var observed = new HashSet<SeatGesture>();
             rest = new SeatedRest(new Random(471));

@@ -118,6 +118,11 @@ namespace IslaDesktop
             return index < frames.Length ? frames[index] : stills[pose];
         }
 
+        public DrawingImage UprightTurnAt(double progress)
+        {
+            return CelAt(restSequences["upright-turn"], progress);
+        }
+
         public DrawingImage At(Pose a, Pose b, double t)
         {
             if (UsesCompleteDrawing(a, b)) return stills[t < .5 ? a : b];
@@ -171,6 +176,13 @@ namespace IslaDesktop
             if (pose != Pose.Lie && rest.Recline == 0)
                 return seatedIdle[pose].At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
             return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
+        }
+
+        public DrawingImage SeatBracingAt(Pose pose, SeatedRest rest, double progress)
+        {
+            double accentEnd = rest.Accent == SeatGesture.Kick ? Math.Min(1, (Math.Floor(rest.AccentProgress * 3) + 1) / 3) : 1;
+            double accentProgress = rest.AccentProgress + (accentEnd - rest.AccentProgress) * progress;
+            return seatedIdle[pose].At(rest.Gesture, rest.Accent, accentProgress, rest.BreathStrength * (1 - progress));
         }
 
         private static DrawingImage CelAt(DrawingImage[] frames, double progress)
