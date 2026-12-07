@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.7.0")]
 
 namespace IslaDesktop
 {
@@ -76,7 +76,7 @@ namespace IslaDesktop
         private bool? releasedBeforeUpright;
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
         private Point floorOrigin;
-        private Rect dragArea, floorArea;
+        private Rect dragArea, floorArea, dragHoverBounds = Rect.Empty;
         private bool captured, isDrag, facingLeft, rendering;
         private TimeSpan? lastRendering;
         private IntPtr perch;
@@ -283,7 +283,11 @@ namespace IslaDesktop
                 if (activity == Activity.Drag) AdvanceDrag(clock.Elapsed.TotalSeconds);
             }
             Tick();
-            UpdateInputBadge(DesktopSurfaces.IsWindowAtPoint(windowHandle, Forms.Cursor.Position), clock.Elapsed.TotalSeconds);
+            var cursor = Forms.Cursor.Position;
+            bool hovered = captured && isDrag && !dragHoverBounds.IsEmpty
+                ? DragHoverContains(new Point(cursor.X / surfaces.ScaleX, cursor.Y / surfaces.ScaleY))
+                : DesktopSurfaces.IsWindowAtPoint(windowHandle, cursor);
+            UpdateInputBadge(hovered, clock.Elapsed.TotalSeconds);
         }
 
         private void HideInputBadge()
@@ -312,7 +316,7 @@ namespace IslaDesktop
             if (!inputBadge.IsVisible) inputCounter.RefreshTotal();
             double feetCenter;
             Rect bounds = InputBadgeCharacterBounds(out feetCenter);
-            inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root));
+            inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root), captured && isDrag);
         }
 
         internal void VerifyInputBadgeHover(InputCountBadge badge, InputCounter counter)
@@ -351,6 +355,7 @@ namespace IslaDesktop
                     throw new InvalidDataException("Badge moved or resized during fade");
                 UpdateInputBadge(false, 11.23);
                 if (badge.IsVisible) throw new InvalidDataException("Badge did not hide after fading");
+                VerifyBadgeDuringDrag(badge);
             }
             finally
             {
@@ -362,10 +367,50 @@ namespace IslaDesktop
             }
         }
 
+        private void VerifyBadgeDuringDrag(InputCountBadge badge)
+        {
+            var area = surfaces.WorkingArea(root);
+            StartReaction(Activity.Idle);
+            Place(new Point(area.Left + area.Width * .60, area.Top + area.Height * .60));
+            Draw(Pose.Idle, 0, 0);
+            double feet;
+            var sprite = InputBadgeCharacterBounds(out feet);
+            var grip = new Point(sprite.Left + sprite.Width / 2, sprite.Top + sprite.Height / 2);
+            BeginDrag(grip, true);
+            Point? offset = null;
+            double phase = 0;
+            foreach (var dx in new[] { -150, -185, -225, -125, -85, -35 })
+            {
+                var pointer = grip + new Vector(dx, 0);
+                MoveDrag(pointer);
+                // Window motion is still pending when this check runs.
+                if (!DragHoverContains(pointer) || DragHoverContains(pointer + new Vector(0, -1000)))
+                    throw new InvalidDataException("Drag hover must stay with the grabbed artwork");
+                AdvanceDrag(clock.Elapsed.TotalSeconds, true);
+                DrawWalk(phase, .15, 0);
+                UpdateInputBadge(true, 20 + phase);
+                if (!offset.HasValue) UpdateInputBadge(true, 20.20);
+                var current = new Point(badge.Left - root.X, badge.Top - root.Y);
+                if (!badge.IsVisible || (offset.HasValue && (current - offset.Value).Length > 1))
+                    throw new InvalidDataException("Badge must follow the same anchor in either walking direction");
+                offset = current;
+                phase += .23;
+            }
+            EndPointer(false);
+        }
+
         internal Rect InputBadgeCharacterBounds(out double feetCenter)
         {
             var window = new Rect(Left, Top, Width, Height);
             feetCenter = root.X;
+            if (activity == Activity.Drag)
+            {
+                var walk = motion.WalkingBounds;
+                var clearance = new Rect(Left + walk.Left * displayScale, Top + walk.Top * displayScale,
+                    walk.Width * displayScale, walk.Height * displayScale);
+                clearance.Intersect(window);
+                return clearance.IsEmpty ? window : clearance;
+            }
             var frame = character.Source as DrawingImage;
             if (frame == null || idleStage.Visibility == Visibility.Visible) return window;
 
@@ -470,15 +515,16 @@ namespace IslaDesktop
         {
             caption.IsOpen = false;
             if (idleStage.Visibility == Visibility.Visible) StartReaction(Activity.Idle);
+            bool onCharacter = DesktopSurfaces.IsWindowAtPoint(windowHandle, Forms.Cursor.Position);
             if (!Mouse.Capture(this, CaptureMode.Element)) return;
             doublePress = lastPressWasClick && e.ClickCount == 2;
             lastPressWasClick = false;
             if (doublePress) pendingPat.Stop();
-            BeginDrag(CursorPoint());
+            BeginDrag(CursorPoint(), onCharacter);
             e.Handled = true;
         }
 
-        private void BeginDrag(Point point)
+        private void BeginDrag(Point point, bool onCharacter = false)
         {
             captured = true;
             isDrag = false;
@@ -487,6 +533,14 @@ namespace IslaDesktop
             dragTarget = pressRoot = root;
             lastDragFrame = clock.Elapsed.TotalSeconds;
             dragArea = surfaces.WorkingArea(point);
+            double feet;
+            dragHoverBounds = onCharacter ? InputBadgeCharacterBounds(out feet) : Rect.Empty;
+        }
+
+        private bool DragHoverContains(Point cursor)
+        {
+            // Project the grabbed artwork to the drag target, ahead of easing and the native compositor.
+            return dragHoverBounds.Contains(cursor - (dragTarget - pressRoot));
         }
 
         private void UpdatePointer()
@@ -1577,7 +1631,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1770,6 +1824,10 @@ namespace IslaDesktop
             var standing = new Rect(300, 100, 120, 200);
             if (InputCountBadge.FindPosition(standing, 382, area, countSize) != new Point(327, 304))
                 throw new InvalidDataException("Input badge should prefer the space below the character");
+            var atBottom = new Rect(260, 400, 150, 190);
+            if (InputCountBadge.FindPosition(atBottom, 335, area, countSize, Dock.Left) != new Point(146, 428) ||
+                InputCountBadge.FindPosition(atBottom, 335, area, countSize, Dock.Right) != new Point(414, 428))
+                throw new InvalidDataException("Input badge should keep its original side while there is space");
             if (InputCountBadge.OpacityAfterExit(1) != 1 ||
                 Math.Abs(InputCountBadge.OpacityAfterExit(1.11) - .5) > .001 ||
                 InputCountBadge.OpacityAfterExit(1.23) != 0)

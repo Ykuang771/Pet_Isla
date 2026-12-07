@@ -163,6 +163,7 @@ namespace IslaDesktop
         private readonly Border frame;
         private readonly Window pet;
         private decimal? displayedTotal;
+        private Dock? lastSide;
 
         public InputCountBadge(Window pet)
         {
@@ -195,7 +196,7 @@ namespace IslaDesktop
             };
         }
 
-        public void Place(decimal? total, Rect character, double feetCenter, Rect workArea)
+        public void Place(decimal? total, Rect character, double feetCenter, Rect workArea, bool dragging = false)
         {
             if (!total.HasValue) { if (IsVisible) Hide(); return; }
             if (displayedTotal != total)
@@ -205,8 +206,10 @@ namespace IslaDesktop
             }
             SetOpacity(1);
             frame.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Point? position = FindPosition(character, feetCenter, workArea, frame.DesiredSize);
+            Point? position = FindPosition(character, feetCenter, workArea, frame.DesiredSize, dragging ? lastSide : null);
             if (!position.HasValue) { if (IsVisible) Hide(); return; }
+            lastSide = position.Value.X >= character.Right ? (Dock?)Dock.Right :
+                position.Value.X + frame.DesiredSize.Width <= character.Left ? Dock.Left : (Dock?)null;
             if (Left != position.Value.X) Left = position.Value.X;
             if (Top != position.Value.Y) Top = position.Value.Y;
             if (Topmost != pet.Topmost) Topmost = pet.Topmost;
@@ -228,7 +231,7 @@ namespace IslaDesktop
             return Clamp(1 - (elapsed - hold) / fade, 0, 1);
         }
 
-        internal static Point? FindPosition(Rect character, double feetCenter, Rect area, Size size)
+        internal static Point? FindPosition(Rect character, double feetCenter, Rect area, Size size, Dock? preferredSide = null)
         {
             const double gap = 4;
             if (size.Width > area.Width || size.Height > area.Height) return null;
@@ -241,7 +244,8 @@ namespace IslaDesktop
             double y = Clamp(character.Top + 28, area.Top, area.Bottom - size.Height);
             bool fitsLeft = left >= area.Left && left + size.Width <= area.Right;
             bool fitsRight = right >= area.Left && right + size.Width <= area.Right;
-            if (fitsLeft && (!fitsRight || character.Left - area.Left >= area.Right - character.Right))
+            if (fitsLeft && (!fitsRight || (preferredSide.HasValue ? preferredSide == Dock.Left :
+                character.Left - area.Left >= area.Right - character.Right)))
                 return new Point(left, y);
             if (fitsRight) return new Point(right, y);
 

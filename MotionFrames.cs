@@ -38,6 +38,7 @@ namespace IslaDesktop
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
         private Rect[] floorClearance;
         public Rect FloorRestBounds { get { return floorClearance[floorClearance.Length - 1]; } }
+        public Rect WalkingBounds { get; private set; }
 
         private static string Key(Pose a, Pose b) { return a + "-" + b; }
 
@@ -480,8 +481,15 @@ namespace IslaDesktop
             var contact = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Contact].Drawing).Children[1];
             bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, Art.LoadWalkingUniform());
             bank.walkNeutral = bank.walkCycle.Draw(0, 0, bank.neutralHair);
+            var walkingBounds = VisibleBounds(bank.walkNeutral);
             for (int frame = 0; frame < WalkFrames; frame++)
+            {
                 bank.walking[frame] = bank.walkCycle.Draw(frame / (double)WalkFrames, 1, bank.walkHair[frame]);
+                walkingBounds.Union(VisibleBounds(bank.walking[frame]));
+            }
+            // Use one clearance rectangle for both directions so the badge does not sway with the gait.
+            walkingBounds.Union(new Rect(Width - walkingBounds.Right, walkingBounds.Top, walkingBounds.Width, walkingBounds.Height));
+            bank.WalkingBounds = walkingBounds;
             bank.seatedIdle.Add(Pose.SitSide, new SeatedIdleMotion(Pose.SitSide, bank.stills[Pose.SitSide],
                 bank.restSequences["Kick-SitSide"], bank.restSequences["Blink-SitSide"]));
             bank.seatedIdle.Add(Pose.SitFront, new SeatedIdleMotion(Pose.SitFront, bank.stills[Pose.SitFront],
