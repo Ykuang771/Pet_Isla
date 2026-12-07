@@ -194,17 +194,19 @@ namespace IslaDesktop
         private static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(InputHeader));
         private readonly HwndSource source;
         private readonly Action<bool> onPress;
+        private readonly InputCounter counter;
         private IntPtr buffer;
 
         public bool Registered { get; private set; }
 
-        public ActivityInput(HwndSource source, Action<bool> onPress)
+        public ActivityInput(HwndSource source, Action<bool> onPress, InputCounter counter = null)
         {
             this.source = source;
             this.onPress = onPress;
+            this.counter = counter;
             buffer = Marshal.AllocHGlobal(checked((int)HeaderSize + 24));
             source.AddHook(OnWindowMessage);
-            Registered = Register(0x100, source.Handle); // RIDEV_INPUTSINK
+            Registered = Register(0x2100, source.Handle); // RIDEV_INPUTSINK | RIDEV_DEVNOTIFY
         }
 
         private static bool Register(uint flags, IntPtr target)
@@ -218,15 +220,23 @@ namespace IslaDesktop
 
         private IntPtr OnWindowMessage(IntPtr window, int message, IntPtr parameter, IntPtr input, ref bool handled)
         {
+            if (message == 0x00fe && counter != null) counter.ClearHeldKeys(); // WM_INPUT_DEVICE_CHANGE
             if (message != 0x00ff) return IntPtr.Zero; // WM_INPUT
             uint size = HeaderSize + 24;
             uint bytes = GetRawInputData(input, 0x10000003, buffer, ref size, HeaderSize);
             if (bytes == uint.MaxValue || bytes < HeaderSize + 6) return IntPtr.Zero;
             int type = Marshal.ReadInt32(buffer);
             int data = (int)HeaderSize;
-            // Keyboard make and mouse button-down flags only. Never read the key or pointer data.
             if (IsPress(type, Marshal.ReadInt16(buffer, data + (type == 0 ? 4 : 2))))
                 onPress(type == 0);
+            if (counter != null && counter.IsWriting)
+            {
+                if (type == 0 && bytes >= HeaderSize + 24)
+                    counter.Mouse((ushort)Marshal.ReadInt16(buffer, data + 4));
+                else if (type == 1 && bytes >= HeaderSize + 16)
+                    counter.Keyboard((ushort)Marshal.ReadInt16(buffer, data),
+                        (ushort)Marshal.ReadInt16(buffer, data + 2), (ushort)Marshal.ReadInt16(buffer, data + 6));
+            }
             return IntPtr.Zero;
         }
 

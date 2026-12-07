@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.26.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.30.0")]
 
 namespace IslaDesktop
 {
@@ -40,6 +40,12 @@ namespace IslaDesktop
         private readonly SeatedRest seatedRest = new SeatedRest();
         private readonly Random seatRandom = new Random();
         private ActivityInput activityInput;
+        private InputCounter inputCounter;
+        private InputCountBadge inputBadge;
+        private DrawingImage badgeFeetFrame;
+        private double badgeFeetCenter;
+        private double hoverSince = double.NaN;
+        private double hoverEnded = double.NaN;
         private IntPtr windowHandle;
         private PlannerWindow plans;
         private Activity activity;
@@ -168,7 +174,12 @@ namespace IslaDesktop
             {
                 windowHandle = new WindowInteropHelper(this).Handle;
                 if (interactive)
-                    activityInput = new ActivityInput(HwndSource.FromHwnd(windowHandle), RecordInput);
+                {
+                    inputCounter = new InputCounter();
+                    activityInput = new ActivityInput(HwndSource.FromHwnd(windowHandle), RecordInput, inputCounter);
+                    inputBadge = new InputCountBadge(this);
+                    inputCounter.Update(activityInput.Registered, false);
+                }
             };
             Loaded += delegate
             {
@@ -193,19 +204,25 @@ namespace IslaDesktop
                     RecordInput();
                     nextPerchCheck = 0;
                 }
-                else caption.IsOpen = false;
+                else
+                {
+                    caption.IsOpen = false;
+                    HideInputBadge();
+                }
             };
             scheduler.Tick += delegate
             {
                 surfaces.ObserveForeground();
                 fittedArea = Rect.Empty;
                 planner.Tick(DateTime.UtcNow);
+                if (inputCounter != null) inputCounter.Update(activityInput.Registered, inputBadge.IsVisible);
                 if (plans != null) plans.UpdateClock();
             };
             Closed += delegate
             {
                 SetRendering(false); scheduler.Stop();
                 if (activityInput != null) activityInput.Dispose();
+                if (inputCounter != null) inputCounter.Dispose();
                 planner.Alert -= Alarm;
                 if (plans != null) plans.Close();
                 voice.Dispose();
@@ -236,6 +253,103 @@ namespace IslaDesktop
                 if (isDrag) AdvanceDrag(clock.Elapsed.TotalSeconds);
             }
             Tick();
+            UpdateInputBadge(character.IsMouseOver, clock.Elapsed.TotalSeconds);
+        }
+
+        private void HideInputBadge()
+        {
+            hoverSince = hoverEnded = double.NaN;
+            if (inputBadge != null && inputBadge.IsVisible) inputBadge.Hide();
+        }
+
+        private void UpdateInputBadge(bool hovered, double now)
+        {
+            if (captured || menu.Visible)
+            {
+                HideInputBadge();
+                return;
+            }
+
+            if (!hovered)
+            {
+                hoverSince = double.NaN;
+                if (!inputBadge.IsVisible) return;
+                if (double.IsNaN(hoverEnded)) hoverEnded = now;
+                double opacity = InputCountBadge.OpacityAfterExit(now - hoverEnded);
+                // Keep the last visible position and digits through the hold and fade.
+                if (opacity > 0) inputBadge.SetOpacity(opacity);
+                else HideInputBadge();
+                return;
+            }
+
+            hoverEnded = double.NaN;
+            if (double.IsNaN(hoverSince)) hoverSince = now;
+            if (!inputBadge.IsVisible && now - hoverSince < .18) return;
+            if (!inputBadge.IsVisible) inputCounter.RefreshTotal();
+            double feetCenter;
+            Rect bounds = InputBadgeCharacterBounds(out feetCenter);
+            inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root));
+        }
+
+        internal void VerifyInputBadgeFade(InputCountBadge badge)
+        {
+            inputBadge = badge;
+            var originalRoot = root;
+            var position = new Point(badge.Left, badge.Top);
+            var frame = (Border)badge.Content;
+            var label = (TextBlock)frame.Child;
+            var originalText = label.Text;
+            try
+            {
+                UpdateInputBadge(false, 10);
+                // The character can move while the last visible badge is being held.
+                Place(root + new Vector(-95, -50));
+                UpdateInputBadge(false, 11);
+                if (!badge.IsVisible || frame.Opacity != 1 ||
+                    new Point(badge.Left, badge.Top) != position || label.Text != originalText)
+                    throw new InvalidDataException("Badge changed during the one-second hold");
+                UpdateInputBadge(false, 11.11);
+                if (!badge.IsVisible || Math.Abs(frame.Opacity - .5) > .001 ||
+                    new Point(badge.Left, badge.Top) != position || label.Text != originalText)
+                    throw new InvalidDataException("Badge moved or resized during fade");
+                UpdateInputBadge(false, 11.23);
+                if (badge.IsVisible) throw new InvalidDataException("Badge did not hide after fading");
+            }
+            finally
+            {
+                HideInputBadge();
+                inputBadge = null;
+                Place(originalRoot);
+            }
+        }
+
+        internal Rect InputBadgeCharacterBounds(out double feetCenter)
+        {
+            var window = new Rect(Left, Top, Width, Height);
+            feetCenter = root.X;
+            var frame = character.Source as DrawingImage;
+            if (frame == null || idleStage.Visibility == Visibility.Visible) return window;
+
+            // Standing blinks layer drawings across the full canvas. The standing feet stay fixed.
+            if (activity == Activity.Idle) frame = motion.At(Pose.Idle, Pose.Idle, 0);
+            Rect bounds = MotionFrames.VisibleBounds(frame);
+            if (badgeFeetFrame != frame)
+            {
+                badgeFeetFrame = frame;
+                badgeFeetCenter = InputCountBadge.FeetCenter(frame, bounds);
+            }
+            var mirror = character.RenderTransform as ScaleTransform;
+            bool mirrored = mirror != null && mirror.ScaleX < 0;
+            double x = mirrored ? MotionFrames.Width - bounds.Right : bounds.Left;
+            double feet = mirrored ? MotionFrames.Width - badgeFeetCenter : badgeFeetCenter;
+            double characterLeft = Left + Canvas.GetLeft(character);
+            var sprite = new Rect(characterLeft + x * displayScale,
+                Top + Canvas.GetTop(character) + bounds.Top * displayScale,
+                bounds.Width * displayScale, bounds.Height * displayScale);
+            sprite.Intersect(window);
+            if (sprite.IsEmpty) return window;
+            feetCenter = Limit(characterLeft + feet * displayScale, sprite.Left, sprite.Right);
+            return sprite;
         }
 
         private void ApplySize(double scale)
@@ -268,7 +382,7 @@ namespace IslaDesktop
         private Point DefaultPosition()
         {
             var area = SystemParameters.WorkArea;
-            return new Point(area.Right - 105, area.Bottom - 16);
+            return new Point(area.Right - 105, area.Bottom - InputCountBadge.StandingClearance);
         }
 
         private void GoHome() { Place(DefaultPosition()); StartReaction(Activity.Idle); SavePosition(); }
@@ -299,7 +413,7 @@ namespace IslaDesktop
         private Point Clamp(Point point, Rect area)
         {
             return new Point(Limit(point.X, area.Left + 52 * SizeScale, area.Right - 52 * SizeScale),
-                Limit(point.Y, area.Top + 160 * SizeScale, area.Bottom - 6));
+                Limit(point.Y, area.Top + 160 * SizeScale, area.Bottom - InputCountBadge.StandingClearance));
         }
 
         private static double Limit(double value, double min, double max) { return Math.Max(min, Math.Min(value, Math.Max(min, max))); }
@@ -1219,6 +1333,7 @@ namespace IslaDesktop
                 using (var input = new ActivityInput(HwndSource.FromHwnd(petHandle), delegate { }))
                     if (!input.Registered) throw new InvalidDataException("Background mouse and keyboard activity registration");
                 VerifyTaskbarLayer();
+                VerifyInputCounter(testRoot, pet);
                 pet.VerifyDrag();
                 pet.VerifyJumpSize();
                 pet.VerifyDropAndPerformance();
@@ -1231,7 +1346,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleep entry, immediate wake and input filtering; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleep entry, immediate wake and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1373,6 +1488,80 @@ namespace IslaDesktop
                 motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Kick, .5) != frontBreathing ||
                 motion.RestingAt(Pose.SitFront, 0, breathingPhase, SeatGesture.Nod, .5) != frontBreathing)
                 throw new InvalidDataException("Front sitting idle must use only breathing and blinking");
+        }
+
+        private static void VerifyInputCounter(string testRoot, IslaWindow pet)
+        {
+            string folder = Path.Combine(testRoot, "counter");
+            string path = Path.Combine(folder, "stats.json");
+            string history = Path.Combine(folder, "backups");
+            string mutex = @"Local\IslaCounterTest-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                var seed = new SavedStats();
+                seed.Total.Keyboard = 795500;
+                seed.Total.Left = 4;
+                StatsStore.Save(path, seed, history);
+                using (var reader = new InputCounter(path, history, mutex))
+                {
+                    using (var writer = new InputCounter(path, history, mutex))
+                    {
+                        writer.Update(true, false);
+                        if (!writer.IsWriting || writer.Total != 795504) throw new InvalidDataException("Shared counter seed");
+                        writer.Keyboard(30, 0, 65);
+                        writer.Keyboard(30, 0, 65);
+                        writer.Keyboard(30, 1, 65);
+                        writer.Keyboard(30, 0, 65);
+                        writer.Mouse(0x0145);
+                        writer.Update(true, false);
+                        reader.Update(true, true);
+                        if (reader.IsWriting || reader.Total != 795510) throw new InvalidDataException("Shared counter writer and repeat filtering");
+                        writer.Mouse(1);
+                    }
+                    reader.Update(true, true);
+                    if (!reader.IsWriting || reader.Total != 795511) throw new InvalidDataException("Shared counter handoff");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            }
+
+            var countSize = new Size(110, 24);
+            var area = new Rect(0, 0, 800, 600);
+            var standing = new Rect(300, 100, 120, 200);
+            if (InputCountBadge.FindPosition(standing, 382, area, countSize) != new Point(327, 304))
+                throw new InvalidDataException("Input badge should prefer the space below the character");
+            if (InputCountBadge.OpacityAfterExit(1) != 1 ||
+                Math.Abs(InputCountBadge.OpacityAfterExit(1.11) - .5) > .001 ||
+                InputCountBadge.OpacityAfterExit(1.23) != 0)
+                throw new InvalidDataException("Input badge fade timing");
+            foreach (var bounds in new[] { new Rect(0, 0, 200, 250), new Rect(600, 350, 200, 250), new Rect(30, 200, 740, 250) })
+            {
+                Point? position = InputCountBadge.FindPosition(bounds, bounds.Left + bounds.Width / 2, area, countSize);
+                if (!position.HasValue) throw new InvalidDataException("Input badge missing");
+                var badge = new Rect(position.Value, countSize);
+                if (!area.Contains(badge) || badge.IntersectsWith(bounds)) throw new InvalidDataException("Input badge overlap");
+            }
+            var badgeWindow = new InputCountBadge(pet);
+            try
+            {
+                pet.Show();
+                double feetCenter;
+                Rect actualBounds = pet.InputBadgeCharacterBounds(out feetCenter);
+                badgeWindow.Place(795511, actualBounds, feetCenter, SystemParameters.WorkArea);
+                badgeWindow.UpdateLayout();
+                var badgeFrame = (Border)badgeWindow.Content;
+                if (((TextBlock)badgeFrame.Child).Text != 795511.ToString("N0") || badgeFrame.Background != Brushes.White)
+                    throw new InvalidDataException("Input badge white background and numeric text");
+                if (!badgeWindow.IsVisible || badgeWindow.IsActive ||
+                    Math.Abs(badgeWindow.Left + badgeWindow.ActualWidth / 2 - feetCenter) > 1 ||
+                    Math.Abs(badgeWindow.Top - actualBounds.Bottom - 4) > 1 ||
+                    actualBounds.IntersectsWith(new Rect(badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight)))
+                    throw new InvalidDataException(string.Format("Native input badge display: pet {0}, feet {1}, badge ({2}, {3}, {4}, {5}), visible {6}, active {7}, work area {8}", actualBounds, feetCenter, badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight, badgeWindow.IsVisible, badgeWindow.IsActive, SystemParameters.WorkArea));
+                pet.VerifyInputBadgeFade(badgeWindow);
+            }
+            finally { badgeWindow.Close(); pet.Hide(); }
         }
 
         private static void VerifyTaskbarLayer()
