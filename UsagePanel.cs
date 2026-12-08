@@ -25,8 +25,7 @@ namespace IslaDesktop
         private readonly TextBlock note = Label("正在读取用量…", 11, Muted);
         private static readonly Brush SessionColor = Brush("#117C73");
         private static readonly Brush WeekColor = Brush("#446DB1");
-        private static readonly Brush WarningColor = Brush("#B57900");
-        private static readonly Brush WarningTrack = Brush("#E8C975");
+        private static readonly Brush WarningColor = Brush("#F2C200");
         private readonly QuotaDisplay codex = new QuotaDisplay("Codex");
         private readonly QuotaDisplay antigravity = new QuotaDisplay("Antigravity");
         private readonly LedgerWorker ledger = new LedgerWorker();
@@ -546,7 +545,7 @@ namespace IslaDesktop
                 decimal remaining = quota == null ? 0 : quota.Remaining;
                 bool warning = quota != null && remaining <= 20m;
                 const double stroke = 4;
-                drawing.DrawEllipse(null, new Pen(warning ? WarningTrack : Rule, stroke), center, radius, radius);
+                drawing.DrawEllipse(null, new Pen(Rule, stroke), center, radius, radius);
                 var pen = new Pen(warning ? WarningColor : color, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
                 if (remaining >= 100) drawing.DrawEllipse(null, pen, center, radius, radius);
                 else if (remaining > 0)
