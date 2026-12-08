@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.12.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.13.0")]
 
 namespace IslaDesktop
 {
@@ -67,13 +67,9 @@ namespace IslaDesktop
         private bool mirrorFrontSeat;
         private double seatEntryProgress, riseFrom;
         private bool riseLeft, riseWaking;
-        private bool? riseDirection;
         private bool turnLeft;
-        private double turnStart, turnTarget, turnPhase;
         private DrawingImage riseStartFrame;
-        private Point riseOrigin;
         private Action afterUpright;
-        private bool? releasedBeforeUpright;
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
         private Point floorOrigin;
         private Rect dragArea, floorArea, dragHoverBounds = Rect.Empty;
@@ -527,7 +523,6 @@ namespace IslaDesktop
         {
             captured = true;
             isDrag = false;
-            releasedBeforeUpright = null;
             lastCursor = press = point;
             dragTarget = pressRoot = root;
             lastDragFrame = clock.Elapsed.TotalSeconds;
@@ -559,17 +554,15 @@ namespace IslaDesktop
             if (!dragArea.Contains(cursor)) dragArea = surfaces.WorkingArea(cursor);
             dragTarget = Clamp(pressRoot + change, dragArea);
             lastCursor = cursor;
-            if (starting) WhenUpright(BeginWalkingDrag);
-        }
+            if (!starting) return;
 
-        private void BeginWalkingDrag()
-        {
-            if (!isDrag) return;
+            bool fromRest = HasSeat || IsGettingUp || activity == Activity.FloorRest;
+            afterUpright = null;
             walkDistance = 0;
             lastDragFrame = clock.Elapsed.TotalSeconds;
             lastTravel = lastDragFrame - .016;
             StartReaction(Activity.Drag);
-            if (releasedBeforeUpright.HasValue) FinishDrag(releasedBeforeUpright.Value);
+            if (fromRest) DrawWalk(0, 0, 0);
         }
 
         private void AdvanceDrag(double now, bool snap = false)
@@ -663,11 +656,7 @@ namespace IslaDesktop
         {
             if (!captured) return;
             captured = false;
-            if (isDrag)
-            {
-                if (activity == Activity.Drag) FinishDrag(click);
-                else releasedBeforeUpright = click;
-            }
+            if (isDrag) FinishDrag(click);
             else if (click)
             {
                 RecordInput();
@@ -678,7 +667,6 @@ namespace IslaDesktop
         private void FinishDrag(bool drop)
         {
             isDrag = false;
-            releasedBeforeUpright = null;
             if (drop && SettleDrop(surfaces.Snapshot(), surfaces.ScreenBounds().ToArray())) return;
 
             double now = clock.Elapsed.TotalSeconds;
@@ -823,8 +811,6 @@ namespace IslaDesktop
 
         private bool IsGettingUp { get { return activity == Activity.RiseSeat || activity == Activity.TurnUpright; } }
 
-        private bool WaitingToDrag { get { return afterUpright == (Action)BeginWalkingDrag; } }
-
         private void WhenUpright(Action next)
         {
             if (!HasSeat && !IsGettingUp && activity != Activity.FloorRest)
@@ -840,9 +826,7 @@ namespace IslaDesktop
             riseLeft = mirror == null ? facingLeft : mirror.ScaleX < 0;
             riseFrom = activity == Activity.Sit ? 1 : seatEntryProgress;
             riseWaking = activity == Activity.Sit && seatedRest.Recline > 0;
-            riseDirection = null;
             riseStartFrame = character.Source as DrawingImage;
-            riseOrigin = root;
             StartReaction(Activity.RiseSeat);
         }
 
@@ -854,18 +838,10 @@ namespace IslaDesktop
             if (next != null) next();
         }
 
-        private void BeginUprightTurn(double start, bool left)
+        private void BeginUprightTurn(bool left)
         {
             turnLeft = left;
-            turnPhase = turnStart = start;
-            turnTarget = UprightTurnTarget();
             StartReaction(Activity.TurnUpright);
-        }
-
-        private double UprightTurnTarget()
-        {
-            if (!WaitingToDrag) return StandingTurnPhase;
-            return facingLeft == turnLeft ? 0 : 1;
         }
 
         private void UpdateTopmost() { Topmost = planner.Data.AlwaysOnTop || taskbarPerch; }
@@ -1098,7 +1074,7 @@ namespace IslaDesktop
                     TickSeatRise(time, t);
                     break;
                 case Activity.TurnUpright:
-                    TickUprightTurn(time, t);
+                    TickUprightTurn(t);
                     break;
                 case Activity.FloorRest:
                     seatedRest.Advance(time, false, false, true);
@@ -1114,11 +1090,7 @@ namespace IslaDesktop
                     var floorPosition = new Point(visibleX, floorOrigin.Y);
                     if (root != floorPosition) Place(floorPosition);
                     Draw(Pose.Idle, Pose.Lie, progress, 0, 0, floorFrame, floorFacingLeft);
-                    if (progress == 0 && (t > .09 || afterUpright != null))
-                    {
-                        if (WaitingToDrag) BeginUprightTurn(StandingTurnPhase, floorFacingLeft);
-                        else FinishUpright();
-                    }
+                    if (progress == 0 && (t > .09 || afterUpright != null)) FinishUpright();
                     break;
                 case Activity.Jump:
                     TickJump(t);
@@ -1208,58 +1180,31 @@ namespace IslaDesktop
                 return;
             }
 
-            double raised = (elapsed - brace) / SeatRiseSeconds;
-            double remaining = riseFrom - raised;
-            // A fully frontal seat can turn directly toward the new step.
-            // Mid-sit and profile exits keep their displayed direction.
-            if (!riseDirection.HasValue)
-                riseDirection = seatPose == Pose.SitFront && riseFrom == 1 && WaitingToDrag ? facingLeft : riseLeft;
-            // Let the supporting hand and hips clear the sill before following the pointer.
-            if (isDrag && WaitingToDrag)
-                Place(riseOrigin + (dragTarget - riseOrigin) * (.82 * Smooth((raised - .41 * riseFrom) / .59)));
+            double remaining = riseFrom - (elapsed - brace) / SeatRiseSeconds;
             if (remaining > 0)
             {
-                Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, remaining), riseDirection.Value);
+                Draw(seatPose, seatPose, 1, 0, 0, motion.SeatEntryAt(seatPose, remaining), riseLeft);
                 return;
             }
 
-            bool standingLeft = riseDirection.Value;
-            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), standingLeft);
+            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), riseLeft);
             drawnWalkPhase = drawnWalkStrength = 0;
             riseStartFrame = null;
-            if (WaitingToDrag && facingLeft == standingLeft) FinishUpright();
-            else BeginUprightTurn(0, standingLeft);
+            BeginUprightTurn(riseLeft);
         }
 
-        private void TickUprightTurn(double time, double elapsed)
+        private void TickUprightTurn(double elapsed)
         {
-            double target = UprightTurnTarget();
-            if (target != turnTarget)
-            {
-                turnStart = turnPhase;
-                turnTarget = target;
-                since = time;
-                elapsed = 0;
-            }
-
-            double duration = Math.Abs(target - turnStart) * UprightTurnSeconds;
+            double duration = StandingTurnPhase * UprightTurnSeconds;
             if (elapsed < duration)
             {
-                turnPhase = turnStart + (target - turnStart) * Smooth(elapsed / duration);
-                var drawing = elapsed < .012 ? character.Source as DrawingImage : motion.UprightTurnAt(turnPhase);
+                double phase = StandingTurnPhase * Smooth(elapsed / duration);
+                var drawing = elapsed < .012 ? character.Source as DrawingImage : motion.UprightTurnAt(phase);
                 Draw(Pose.Contact, Pose.Contact, 1, 0, 0, drawing, turnLeft);
                 return;
             }
-            if (WaitingToDrag)
-            {
-                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), facingLeft);
-                drawnWalkPhase = drawnWalkStrength = 0;
-            }
-            else
-            {
-                facingLeft = turnLeft;
-                Draw(Pose.Idle, 0, 0);
-            }
+            facingLeft = turnLeft;
+            Draw(Pose.Idle, 0, 0);
             FinishUpright();
         }
 
