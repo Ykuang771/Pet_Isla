@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token 用量 · 本机实时账本</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <div><p class="eyebrow">ISLA / LOCAL</p><h1>Token 用量账本</h1></div>
+    <div class="connection"><p id="status" role="status">正在读取本机账本…</p><p id="updated"></p></div>
+  </header>
+  <div class="toolbar">
+    <div id="sources" class="segments" role="group" aria-label="来源">
+      <button type="button" data-source="all" aria-pressed="true">全部</button>
+      <button type="button" data-source="Codex" aria-pressed="false">Codex</button>
+      <button type="button" data-source="Antigravity" aria-pressed="false">Antigravity</button>
+      <button type="button" data-source="DSH" aria-pressed="false">DSH</button>
+    </div>
+    <div class="controls"><label for="period">时间范围</label><select id="period"><option value="today">今天</option><option value="7d" selected>近 7 天</option><option value="30d">近 30 天</option><option value="all">全部历史</option></select><button type="button" id="refresh">刷新</button></div>
+  </div>
+  <section class="metrics" aria-label="用量汇总">
+    <article><h2>总 Token</h2><strong id="tokens">—</strong><p id="requests">用量事件</p></article>
+    <article><h2>API 参考费用</h2><strong id="cost">—</strong><p id="unpriced">已计价部分</p></article>
+    <article><h2>缓存命中率</h2><strong id="hit">—</strong><p id="cached">命中 Token</p></article>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><h2>每日用量</h2><p>近一年 · 随来源切换 · 北京时间 04:00 换日</p></div>
+    <div id="trend" class="heatmaps" aria-label="每日金额与 Token 日历热力图"></div>
+    <p class="calendar-note">每格代表一天，颜色越深表示用量越高。悬停、点按或键盘聚焦可查看数值；顶部时间范围仅影响汇总和明细。</p>
+    <div id="heatmap-tooltip" class="heatmap-tooltip" role="tooltip" hidden></div>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><h2>模型明细</h2><p>费用按账本内的 API 参考价估算</p></div>
+    <div class="table-scroll"><table><thead><tr><th scope="col">来源</th><th scope="col">模型</th><th scope="col">事件数</th><th scope="col">Token</th><th scope="col">参考费用</th></tr></thead><tbody id="models"></tbody></table></div>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><h2>最近记录</h2><p>显示最多 30 条，时间为北京时间</p></div>
+    <div class="table-scroll"><table><thead><tr><th scope="col">时间</th><th scope="col">来源</th><th scope="col">模型</th><th scope="col">输入</th><th scope="col">缓存命中</th><th scope="col">输出</th><th scope="col">参考费用</th></tr></thead><tbody id="recent"></tbody></table></div>
+  </section>
+  <footer>DeepSeek 采用用户确认的平台人民币参考价（输入 ¥2、缓存命中 ¥0.04、输出 ¥8／百万 Token），以 2026-12-04 参考汇率 1 USD＝6.7050 CNY 折算美元。数据来自本机账本。此页面每 10 秒读取一次，用量写入时间取决于桌宠助手与各工具的日志。</footer>
+</main>
+</body>
+</html>

@@ -5,8 +5,12 @@ New-Item -ItemType Directory -Path $temp | Out-Null
 $exe = Join-Path $temp 'IslaDesktop.exe'
 $baker = Join-Path $temp 'IslaMotionBake.exe'
 $motions = Join-Path $temp 'motions.zip'
+$ledger = Join-Path $temp 'ledger.zip'
 $bakeLog = "$motions.error.txt"
 try {
+    $ledgerFiles = @('usage_ledger.py', 'external_prices.py', 'extra_usage.py', 'pricing.json', 'dsh_decode.js', 'THIRD_PARTY_NOTICES.md') |
+        ForEach-Object { Join-Path $PSScriptRoot "ledger/$_" }
+    Compress-Archive -LiteralPath $ledgerFiles -DestinationPath $ledger
     $base = Join-Path $PSScriptRoot 'art\base.png'
     $poses = Join-Path $PSScriptRoot 'art\poses.png'
     $extra = Join-Path $PSScriptRoot 'art\extra.png'
@@ -26,7 +30,7 @@ try {
         '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
-    $sources = @('ArtAndPhysics.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
+    $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'LedgerWorker.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
         'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
     & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" $uniformResource "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$uprightTurn,UprightTurn.png" "/resource:$uprightTurnManifest,UprightTurn.csv" "/resource:$standingInhale,StandingInhale.png" @sources
@@ -36,7 +40,7 @@ try {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" $uniformResource @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$ledger,Ledger.zip" $uniformResource @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
@@ -44,6 +48,6 @@ try {
     Get-Item -LiteralPath $destination
 }
 finally {
-    foreach ($item in $exe,$baker,$motions,$bakeLog) { if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item } }
+    foreach ($item in $exe,$baker,$motions,$ledger,$bakeLog) { if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item } }
     Remove-Item -LiteralPath $temp
 }

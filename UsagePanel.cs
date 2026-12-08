@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -26,11 +25,15 @@ namespace IslaDesktop
         private readonly TextBlock note = Label("正在读取用量…", 11, Muted);
         private static readonly Brush SessionColor = Brush("#117C73");
         private static readonly Brush WeekColor = Brush("#446DB1");
+        private static readonly Brush WarningColor = Brush("#B57900");
+        private static readonly Brush WarningTrack = Brush("#E8C975");
         private readonly QuotaDisplay codex = new QuotaDisplay("Codex");
         private readonly QuotaDisplay antigravity = new QuotaDisplay("Antigravity");
-        private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        private readonly LedgerWorker ledger = new LedgerWorker();
+        private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        private readonly DispatcherTimer codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly DispatcherTimer geminiTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
-        private bool readingLocal, readingGemini, running;
+        private bool readingLocal, readingCodex, readingGemini, running;
         private DateTimeOffset geminiFetched;
         private Dock panelSide;
         private Rect petBounds, sideArea;
@@ -65,6 +68,7 @@ namespace IslaDesktop
                 if (e.Key == Key.Escape) { IsOpen = false; e.Handled = true; }
             };
             localTimer.Tick += RefreshLocal;
+            codexTimer.Tick += RefreshCodex;
             geminiTimer.Tick += RefreshGemini;
             Opened += delegate
             {
@@ -148,8 +152,10 @@ namespace IslaDesktop
             if (running) return;
             running = true;
             localTimer.Start();
+            codexTimer.Start();
             geminiTimer.Start();
             RefreshLocal(this, EventArgs.Empty);
+            RefreshCodex(this, EventArgs.Empty);
             RefreshGemini(this, EventArgs.Empty);
         }
 
@@ -157,28 +163,40 @@ namespace IslaDesktop
         {
             running = false;
             localTimer.Stop();
+            codexTimer.Stop();
             geminiTimer.Stop();
+            ledger.Dispose();
             IsOpen = false;
         }
 
         private async void RefreshLocal(object sender, EventArgs e)
         {
             if (readingLocal) return;
+            ledger.Tick();
             readingLocal = true;
             try
             {
-                var usage = Task.Run(() => ReadOrNull(ReadUsage));
-                var snapshot = await Task.Run(() => ReadOrNull(ReadCodex));
+                var daily = await Task.Run(() => ReadOrNull(() => ReadUsageCache(DateTimeOffset.UtcNow)));
                 if (running)
                 {
-                    if (snapshot != null) codex.Show(snapshot);
-                    else codex.RefreshClock();
+                    ShowUsage(daily);
+                    codex.RefreshClock();
                     antigravity.RefreshClock();
                 }
-                var daily = await usage;
-                if (running) ShowUsage(daily);
             }
             finally { readingLocal = false; }
+        }
+
+        private async void RefreshCodex(object sender, EventArgs e)
+        {
+            if (readingCodex) return;
+            readingCodex = true;
+            try
+            {
+                var snapshot = await Task.Run(() => ReadOrNull(ReadCodex));
+                if (running && snapshot != null) codex.Show(snapshot);
+            }
+            finally { readingCodex = false; }
         }
 
         private async void RefreshGemini(object sender, EventArgs e)
@@ -202,7 +220,7 @@ namespace IslaDesktop
             if (usage == null)
             {
                 tokens.Text = dollars.Text = "—";
-                note.Text = "本机账本暂不可用";
+                note.Text = ledger.Starting ? "正在采集本机账本…" : "本机账本暂不可用";
                 return;
             }
             tokens.Text = FormatTokens(usage.Tokens);
@@ -221,35 +239,6 @@ namespace IslaDesktop
             return tenThousands.ToString("0.00", Numbers) + "万";
         }
 
-        private static Usage ReadUsage()
-        {
-            var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
-            string day = now.AddHours(-4).ToString("yyyy-MM-dd", Numbers);
-            // The collector keeps these totals current even while the dashboard is closed.
-            var cached = ReadOrNull(() => ReadUsageCache(now));
-            if (cached != null && now - cached.Updated <= TimeSpan.FromMinutes(2)) return cached;
-            Usage live = ReadOrNull(() =>
-            {
-                var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:8765/api/usage?period=today&source=all");
-                request.Proxy = null;
-                request.AllowAutoRedirect = false;
-                request.Timeout = 2000;
-                request.ReadWriteTimeout = 2000;
-                using (var response = request.GetResponse())
-                using (var reader = new StreamReader(response.GetResponseStream()))
-                {
-                    var result = Json(reader.ReadToEnd());
-                    var summary = Object(result, "summary");
-                    if (String(result, "calendarEnd") != day || !Number(summary, "requests").HasValue) return null;
-                    long total = (long)(Number(summary, "tokens") ?? 0);
-                    long unpriced = (long)(Number(summary, "unpriced") ?? 0);
-                    decimal? nanos = Number(summary, "usdNanos");
-                    return new Usage(total, unpriced, total == 0 ? 0m : nanos / 1000000000m, Date(result, "collectorAt"));
-                }
-            });
-            return live ?? cached;
-        }
-
         private static Usage ReadUsageCache(DateTimeOffset now)
         {
             var cache = ReadCache("usage-summary.json");
@@ -265,16 +254,19 @@ namespace IslaDesktop
 
         private static Quotas ReadCodex()
         {
-            return ParseCodex(ReadCache("quota.json"));
+            return ParseCodex(CodexAppServer.ReadRateLimits());
         }
 
         private static Quotas ParseCodex(Dictionary<string, object> result)
         {
-            var fetched = Date(result, "fetchedUtc");
-            if (String(result, "status") != "ok" || !fetched.HasValue) return null;
+            var limits = Object(Object(result, "rateLimitsByLimitId"), "codex") ?? Object(result, "rateLimits");
+            string id = String(limits, "limitId");
+            if (limits == null || (id != null && id != "codex")) return null;
+            var primary = Object(limits, "primary");
+            var secondary = Object(limits, "secondary");
             return Quotas.From(
-                ReadCodexWindow(Object(result, "fiveHour"), 300),
-                ReadCodexWindow(Object(result, "week"), 10080), fetched);
+                ReadCodexWindow(primary, 300) ?? ReadCodexWindow(secondary, 300),
+                ReadCodexWindow(secondary, 10080) ?? ReadCodexWindow(primary, 10080), DateTimeOffset.UtcNow);
         }
 
         private static Quota ReadCodexWindow(Dictionary<string, object> window, int duration)
@@ -332,7 +324,6 @@ namespace IslaDesktop
             try { return read(); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
-            catch (WebException) { return null; }
             catch (InvalidOperationException) { return null; }
             catch (ArgumentException) { return null; }
             catch (OverflowException) { return null; }
@@ -342,7 +333,7 @@ namespace IslaDesktop
 
         private static Dictionary<string, object> ReadCache(string name)
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wisadel-companion", name);
+            string path = Path.Combine(LedgerWorker.DataDirectory, name);
             using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(file)) return Json(reader.ReadToEnd());
         }
@@ -552,10 +543,11 @@ namespace IslaDesktop
 
             private static void DrawRing(DrawingContext drawing, Point center, double radius, Brush color, Quota quota)
             {
-                const double stroke = 4;
-                drawing.DrawEllipse(null, new Pen(Rule, stroke), center, radius, radius);
                 decimal remaining = quota == null ? 0 : quota.Remaining;
-                var pen = new Pen(color, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                bool warning = quota != null && remaining <= 20m;
+                const double stroke = 4;
+                drawing.DrawEllipse(null, new Pen(warning ? WarningTrack : Rule, stroke), center, radius, radius);
+                var pen = new Pen(warning ? WarningColor : color, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
                 if (remaining >= 100) drawing.DrawEllipse(null, pen, center, radius, radius);
                 else if (remaining > 0)
                 {

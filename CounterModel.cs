@@ -57,11 +57,11 @@ public class CounterModel {
 }
 public static class StatsStore {
     static DateTime lastHistory=DateTime.MinValue;
-    static string HistoryDirectory(){return Path.Combine(Environment.GetEnvironmentVariable("WISADEL_DATA")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WisadelCompanion"),"counter-backups");}
+    static string HistoryDirectory(string path){return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)),"counter-backups");}
     public static SavedStats Load(string path, string historyDirectory = null) {
         Exception error = null;
         var candidates=new List<string>{path,path+".bak"};SavedStats best=null;decimal maximum=-1;
-        string history=historyDirectory??HistoryDirectory();
+        string history=historyDirectory??HistoryDirectory(path);
         if(Directory.Exists(history)){
             string[] files=Directory.GetFiles(history,"stats-*.json");Array.Sort(files);Array.Reverse(files);
             for(int i=0;i<Math.Min(3,files.Length);i++)candidates.Add(files[i]);
@@ -92,7 +92,7 @@ public static class StatsStore {
         DurableWrite(temp,json);
         if (File.Exists(path)) File.Replace(temp, path, path + ".bak"); else File.Move(temp, path);
         if((DateTime.UtcNow-lastHistory).TotalMinutes>=5){
-            string folder=historyDirectory??HistoryDirectory();Directory.CreateDirectory(folder);
+            string folder=historyDirectory??HistoryDirectory(path);Directory.CreateDirectory(folder);
             string snapshot=Path.Combine(folder,"stats-"+DateTime.Now.ToString("yyyy-MM-dd")+".json"),pending=snapshot+".tmp";
             DurableWrite(pending,json);
             if(File.Exists(snapshot))File.Replace(pending,snapshot,null);else File.Move(pending,snapshot);

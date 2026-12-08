@@ -238,7 +238,7 @@ namespace IslaDesktop
             int data = (int)HeaderSize;
             if (IsPress(type, Marshal.ReadInt16(buffer, data + (type == 0 ? 4 : 2))))
                 onPress(type == 0);
-            if (counter != null && counter.IsWriting)
+            if (counter != null && counter.IsReady)
             {
                 if (type == 0 && bytes >= HeaderSize + 24)
                     counter.Mouse((ushort)Marshal.ReadInt16(buffer, data + 4));

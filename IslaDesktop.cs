@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.11.0")]
 
 namespace IslaDesktop
 {
@@ -203,7 +203,7 @@ namespace IslaDesktop
                     inputCounter = new InputCounter();
                     activityInput = new ActivityInput(HwndSource.FromHwnd(windowHandle), RecordInput, inputCounter);
                     inputBadge = new InputCountBadge(this);
-                    inputCounter.Update(activityInput.Registered, false);
+                    inputCounter.Update();
                 }
             };
             Loaded += delegate
@@ -243,7 +243,7 @@ namespace IslaDesktop
                 surfaces.ObserveForeground();
                 fittedArea = Rect.Empty;
                 planner.Tick(DateTime.UtcNow);
-                if (inputCounter != null) inputCounter.Update(activityInput.Registered, inputBadge.IsVisible);
+                if (inputCounter != null) inputCounter.Update();
                 if (plans != null) plans.UpdateClock();
             };
             Closed += delegate
@@ -313,7 +313,6 @@ namespace IslaDesktop
             hoverEnded = double.NaN;
             if (double.IsNaN(hoverSince)) hoverSince = now;
             if (!inputBadge.IsVisible && now - hoverSince < .18) return;
-            if (!inputBadge.IsVisible) inputCounter.RefreshTotal();
             double feetCenter;
             Rect bounds = InputBadgeCharacterBounds(out feetCenter);
             inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root), captured && isDrag);
@@ -1631,7 +1630,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; shared input totals, single writer, repeat filtering, persistence, badge placement, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, badge placement, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1786,32 +1785,30 @@ namespace IslaDesktop
         {
             string folder = Path.Combine(testRoot, "counter");
             string path = Path.Combine(folder, "stats.json");
-            string history = Path.Combine(folder, "backups");
-            string mutex = @"Local\IslaCounterTest-" + Guid.NewGuid().ToString("N");
             try
             {
                 var seed = new SavedStats();
                 seed.Total.Keyboard = 795500;
                 seed.Total.Left = 4;
-                StatsStore.Save(path, seed, history);
-                using (var reader = new InputCounter(path, history, mutex))
+                StatsStore.Save(path, seed);
+                using (var counter = new InputCounter(path))
                 {
-                    using (var writer = new InputCounter(path, history, mutex))
-                    {
-                        writer.Update(true, false);
-                        if (!writer.IsWriting || writer.Total != 795504) throw new InvalidDataException("Shared counter seed");
-                        writer.Keyboard(30, 0, 65);
-                        writer.Keyboard(30, 0, 65);
-                        writer.Keyboard(30, 1, 65);
-                        writer.Keyboard(30, 0, 65);
-                        writer.Mouse(0x0145);
-                        writer.Update(true, false);
-                        reader.Update(true, true);
-                        if (reader.IsWriting || reader.Total != 795510) throw new InvalidDataException("Shared counter writer and repeat filtering");
-                        writer.Mouse(1);
-                    }
-                    reader.Update(true, true);
-                    if (!reader.IsWriting || reader.Total != 795511) throw new InvalidDataException("Shared counter handoff");
+                    counter.Update();
+                    if (!counter.IsReady || counter.Total != 795504) throw new InvalidDataException("Local counter seed");
+                    counter.Keyboard(30, 0, 65);
+                    counter.Keyboard(30, 0, 65);
+                    counter.Keyboard(30, 1, 65);
+                    counter.Keyboard(30, 0, 65);
+                    counter.Mouse(0x0145);
+                    if (counter.Total != 795510 || StatsStore.Load(path).Total.Keyboard != 795500)
+                        throw new InvalidDataException("Display must update before local disk persistence");
+                    counter.Mouse(1);
+                    if (counter.Total != 795511) throw new InvalidDataException("Local mouse input must count immediately");
+                }
+                using (var reopened = new InputCounter(path))
+                {
+                    reopened.Update();
+                    if (reopened.Total != 795511) throw new InvalidDataException("Local counters must persist across restarts");
                 }
             }
             finally
@@ -1857,10 +1854,10 @@ namespace IslaDesktop
                     throw new InvalidDataException(string.Format("Native input badge display: pet {0}, feet {1}, badge ({2}, {3}, {4}, {5}), visible {6}, active {7}, work area {8}", actualBounds, feetCenter, badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight, badgeWindow.IsVisible, badgeWindow.IsActive, SystemParameters.WorkArea));
                 var seed = new SavedStats();
                 seed.Total.Keyboard = 795511;
-                StatsStore.Save(path, seed, history);
-                using (var counter = new InputCounter(path, history, mutex))
+                StatsStore.Save(path, seed);
+                using (var counter = new InputCounter(path))
                 {
-                    counter.RefreshTotal();
+                    counter.Update();
                     pet.VerifyInputBadgeHover(badgeWindow, counter);
                 }
             }

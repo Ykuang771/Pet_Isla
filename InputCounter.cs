@@ -2,7 +2,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -14,79 +13,37 @@ namespace IslaDesktop
 {
     internal sealed class InputCounter : IDisposable
     {
-        private readonly string writerName = @"Local\WisadelInputCounter-v1";
         private readonly string path;
-        private readonly string history;
-        private Mutex writer;
         private CounterModel model;
         private bool dirty;
-        private decimal? savedTotal;
-        private DateTime nextRead;
 
         public InputCounter()
+            : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslaDesktop", "stats.json"))
         {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string shared = @"D:\VibeCoding\Codex_Pet\wisadel\counter\data";
-            path = Environment.GetEnvironmentVariable("WISADEL_STATS_PATH") ??
-                Path.Combine(Directory.Exists(shared) ? shared : Path.Combine(local, "IslaDesktop"), "stats.json");
-            string companionData = Environment.GetEnvironmentVariable("WISADEL_DATA") ??
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wisadel-companion");
-            history = Path.Combine(Directory.Exists(companionData) ? companionData : Path.Combine(local, "WisadelCompanion"),
-                "counter-backups");
-            if (!string.Equals(Path.GetDirectoryName(path), shared, StringComparison.OrdinalIgnoreCase))
-                history = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "counter-backups");
         }
 
-        internal InputCounter(string path, string history, string writerName)
+        internal InputCounter(string path)
         {
             this.path = path;
-            this.history = history;
-            this.writerName = writerName;
         }
 
-        public bool IsWriting { get { return model != null; } }
-        public decimal? Total { get { return model == null ? savedTotal : Sum(model.Data.Total); } }
+        public bool IsReady { get { return model != null; } }
+        public decimal? Total { get { return model == null ? (decimal?)null : Sum(model.Data.Total); } }
 
         private static decimal Sum(Counts counts)
         {
             return (decimal)counts.Keyboard + counts.Left + counts.Right + counts.Middle + counts.Side;
         }
 
-        public void Update(bool rawInputRegistered, bool refresh)
+        public void Update()
         {
-            if (rawInputRegistered && writer == null) TryBecomeWriter();
-            if (writer != null) Save();
-            else if (refresh) RefreshTotal();
-        }
-
-        private void TryBecomeWriter()
-        {
-            Mutex candidate;
-            bool created;
-            try { candidate = new Mutex(true, writerName, out created); }
-            catch (UnauthorizedAccessException) { return; }
-            if (!created) { candidate.Dispose(); return; }
-            try
+            if (model == null)
             {
-                model = new CounterModel(StatsStore.Load(path, history));
-                writer = candidate;
+                try { model = new CounterModel(StatsStore.Load(path)); }
+                catch (IOException) { return; }
+                catch (UnauthorizedAccessException) { return; }
             }
-            catch (IOException) { candidate.ReleaseMutex(); candidate.Dispose(); }
-            catch (UnauthorizedAccessException) { candidate.ReleaseMutex(); candidate.Dispose(); }
-        }
-
-        public void RefreshTotal()
-        {
-            if (model != null || DateTime.UtcNow < nextRead) return;
-            nextRead = DateTime.UtcNow.AddMilliseconds(500);
-            try
-            {
-                if (!File.Exists(path) && !File.Exists(path + ".bak")) return;
-                decimal total = Sum(StatsStore.Load(path, history).Total);
-                if (!savedTotal.HasValue || total > savedTotal.Value) savedTotal = total;
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            Save();
         }
 
         public void ClearHeldKeys() { if (model != null) model.Held.Clear(); }
@@ -102,20 +59,14 @@ namespace IslaDesktop
             if (!dirty) return;
             try
             {
-                StatsStore.Save(path, model.Data, history);
+                StatsStore.Save(path, model.Data);
                 dirty = false;
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
 
-        public void Dispose()
-        {
-            if (writer == null) return;
-            Save();
-            writer.ReleaseMutex();
-            writer.Dispose();
-        }
+        public void Dispose() { Save(); }
     }
 
     internal sealed class InputCountBadge : Window
