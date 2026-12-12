@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.13.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.15.0")]
 
 namespace IslaDesktop
 {
@@ -88,6 +88,8 @@ namespace IslaDesktop
         private Point approachStart, climbStart;
         private double approachDuration, climbTop;
         private bool servingTea, taskbarPerch;
+        private Rect? inputToolbarTaskbar;
+        private bool inputMenuOpen;
         private IdlePerformance? previewPerformance;
         private readonly bool interactive;
         private double displayScale;
@@ -135,7 +137,6 @@ namespace IslaDesktop
                 }
                 else EndPointer(false);
             };
-            character.MouseRightButtonUp += delegate { menu.Show(Forms.Cursor.Position); };
 
             focusStatus = Add(menu.Items, "专注计时", null);
             focusStatus.Enabled = false;
@@ -186,6 +187,7 @@ namespace IslaDesktop
                 floorPreview.Enabled = activity == Activity.Idle || activity == Activity.FloorRest;
                 foreach (Forms.ToolStripMenuItem option in sizeMenu.DropDownItems) option.Checked = (int)option.Tag == planner.Data.SizePercent;
             };
+            menu.Closed += delegate { inputMenuOpen = false; };
             var version = typeof(IslaWindow).Assembly.GetName().Version.ToString(3);
             tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName + " " + version, ContextMenuStrip = menu };
             tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ToggleVisibility(); };
@@ -199,6 +201,7 @@ namespace IslaDesktop
                     inputCounter = new InputCounter();
                     activityInput = new ActivityInput(HwndSource.FromHwnd(windowHandle), RecordInput, inputCounter);
                     inputBadge = new InputCountBadge(this);
+                    inputBadge.MenuRequested += OpenInputMenu;
                     inputCounter.Update();
                 }
             };
@@ -283,17 +286,36 @@ namespace IslaDesktop
             bool hovered = captured && isDrag && !dragHoverBounds.IsEmpty
                 ? DragHoverContains(new Point(cursor.X / surfaces.ScaleX, cursor.Y / surfaces.ScaleY))
                 : DesktopSurfaces.IsWindowAtPoint(windowHandle, cursor);
-            UpdateInputBadge(hovered, clock.Elapsed.TotalSeconds);
+            bool overToolbar = !captured && inputBadge.IsVisible &&
+                DesktopSurfaces.IsWindowAtPoint(inputBadge.Handle, cursor);
+            UpdateInputBadge(hovered, clock.Elapsed.TotalSeconds, overToolbar || inputMenuOpen);
+        }
+
+        private void OpenInputMenu(System.Drawing.Point anchor)
+        {
+            // Finish the mouse gesture in the toolbar before WinForms takes capture for its menu.
+            inputMenuOpen = true;
+            inputBadge.SetOpacity(1);
+            menu.Show(anchor, Forms.ToolStripDropDownDirection.AboveLeft);
+            if (!menu.Visible) inputMenuOpen = false;
         }
 
         private void HideInputBadge()
         {
             hoverSince = hoverEnded = double.NaN;
+            if (inputMenuOpen) menu.Close();
             if (inputBadge != null && inputBadge.IsVisible) inputBadge.Hide();
         }
 
-        private void UpdateInputBadge(bool hovered, double now)
+        private void UpdateInputBadge(bool hovered, double now, bool usingToolbar = false)
         {
+            if (usingToolbar)
+            {
+                hoverEnded = double.NaN;
+                inputBadge.SetOpacity(1);
+                return;
+            }
+
             if (!hovered)
             {
                 hoverSince = double.NaN;
@@ -311,7 +333,10 @@ namespace IslaDesktop
             if (!inputBadge.IsVisible && now - hoverSince < .18) return;
             double feetCenter;
             Rect bounds = InputBadgeCharacterBounds(out feetCenter);
-            inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root), captured && isDrag);
+            inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root), captured && isDrag,
+                inputToolbarTaskbar);
+            if (inputToolbarTaskbar.HasValue && inputBadge.IsVisible)
+                DesktopSurfaces.KeepAboveTaskbar(inputBadge.Handle, perch);
         }
 
         internal void VerifyInputBadgeHover(InputCountBadge badge, InputCounter counter)
@@ -320,7 +345,6 @@ namespace IslaDesktop
             inputCounter = counter;
             var originalRoot = root;
             var frame = (Border)badge.Content;
-            var label = (TextBlock)frame.Child;
             try
             {
                 captured = true;
@@ -336,19 +360,34 @@ namespace IslaDesktop
                 if (!badge.IsVisible || frame.Opacity != 1)
                     throw new InvalidDataException("Repeated clicks must not restart hover");
                 var position = new Point(badge.Left, badge.Top);
-                var originalText = label.Text;
+                var originalText = badge.DisplayedNumber;
                 UpdateInputBadge(false, 10);
+                UpdateInputBadge(false, 10.95, true);
+                UpdateInputBadge(false, 12, true);
+                if (!badge.IsVisible || frame.Opacity != 1 || new Point(badge.Left, badge.Top) != position)
+                    throw new InvalidDataException("Toolbar hover must keep position and prevent fade");
+                badge.MenuRequested += OpenInputMenu;
+                try
+                {
+                    badge.MenuButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (!inputMenuOpen || !menu.Visible || !menu.Items.Contains(sizeMenu))
+                        throw new InvalidDataException("Toolbar button must open the existing pet menu");
+                    menu.Close();
+                    if (inputMenuOpen) throw new InvalidDataException("Closing the pet menu must release the toolbar");
+                }
+                finally { badge.MenuRequested -= OpenInputMenu; }
+                UpdateInputBadge(false, 20);
                 // The character can move while the last visible badge is being held.
                 Place(root + new Vector(-95, -50));
-                UpdateInputBadge(false, 11);
+                UpdateInputBadge(false, 21);
                 if (!badge.IsVisible || frame.Opacity != 1 ||
-                    new Point(badge.Left, badge.Top) != position || label.Text != originalText)
+                    new Point(badge.Left, badge.Top) != position || badge.DisplayedNumber != originalText)
                     throw new InvalidDataException("Badge changed during the one-second hold");
-                UpdateInputBadge(false, 11.11);
+                UpdateInputBadge(false, 21.11);
                 if (!badge.IsVisible || Math.Abs(frame.Opacity - .5) > .001 ||
-                    new Point(badge.Left, badge.Top) != position || label.Text != originalText)
+                    new Point(badge.Left, badge.Top) != position || badge.DisplayedNumber != originalText)
                     throw new InvalidDataException("Badge moved or resized during fade");
-                UpdateInputBadge(false, 11.23);
+                UpdateInputBadge(false, 21.23);
                 if (badge.IsVisible) throw new InvalidDataException("Badge did not hide after fading");
                 VerifyBadgeDuringDrag(badge);
             }
@@ -846,8 +885,9 @@ namespace IslaDesktop
 
         private void UpdateTopmost() { Topmost = planner.Data.AlwaysOnTop || taskbarPerch; }
 
-        private void SetTaskbarPerch(bool value)
+        private void SetTaskbarPerch(bool value, Rect? taskbarFrame = null)
         {
+            inputToolbarTaskbar = value ? taskbarFrame : null;
             if (taskbarPerch != value)
             {
                 taskbarPerch = value;
@@ -909,7 +949,7 @@ namespace IslaDesktop
         private void LandOn(ScreenSurface surface, double x)
         {
             perch = surface.Handle;
-            SetTaskbarPerch(surface.IsTaskbar);
+            SetTaskbarPerch(surface.IsTaskbar, surface.Frame);
             perchOffset = x - surface.Frame.Left;
             Place(new Point(surface.Frame.Left + perchOffset, surface.SeatY));
             nextPerchCheck = 0;
@@ -999,7 +1039,7 @@ namespace IslaDesktop
             seatWalkStrength = drawnPose == Pose.Contact ? drawnWalkStrength : 0;
             StartReaction(Activity.SettleSeat);
             perch = surface.Handle;
-            SetTaskbarPerch(surface.IsTaskbar);
+            SetTaskbarPerch(surface.IsTaskbar, surface.Frame);
             perchOffset = target.X - surface.Frame.Left;
         }
 
@@ -1024,7 +1064,7 @@ namespace IslaDesktop
                 }
                 return;
             }
-            SetTaskbarPerch(surface.IsTaskbar);
+            SetTaskbarPerch(surface.IsTaskbar, surface.Frame);
             perchOffset = x.Value - surface.Frame.Left;
             Place(new Point(x.Value, surface.SeatY));
         }
@@ -1575,7 +1615,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, badge placement, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, toolbar placement below Isla and on the taskbar, function menu, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1728,6 +1768,11 @@ namespace IslaDesktop
 
         private static void VerifyInputCounter(string testRoot, IslaWindow pet)
         {
+            GlyphTypeface glyph;
+            var face = new Typeface(InputCountBadge.CounterFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            if (!face.TryGetGlyphTypeface(out glyph) || glyph.FontUri.Scheme != "pack" ||
+                !glyph.FontUri.ToString().EndsWith("/fonts/dmserifdisplay-regular.ttf", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Counter font must load from the application resources");
             string folder = Path.Combine(testRoot, "counter");
             string path = Path.Combine(folder, "stats.json");
             try
@@ -1770,6 +1815,10 @@ namespace IslaDesktop
             if (InputCountBadge.FindPosition(atBottom, 335, area, countSize, Dock.Left) != new Point(146, 428) ||
                 InputCountBadge.FindPosition(atBottom, 335, area, countSize, Dock.Right) != new Point(414, 428))
                 throw new InvalidDataException("Input badge should keep its original side while there is space");
+            var taskbar = new Rect(0, 550, 800, 50);
+            if (InputCountBadge.FindTaskbarPosition(new Rect(630, 480, 110, 80), taskbar, countSize) != new Point(516, 563) ||
+                InputCountBadge.FindTaskbarPosition(new Rect(40, 480, 110, 80), taskbar, countSize) != new Point(154, 563))
+                throw new InvalidDataException("Taskbar toolbar must be centered vertically beside the character on either side");
             if (InputCountBadge.OpacityAfterExit(1) != 1 ||
                 Math.Abs(InputCountBadge.OpacityAfterExit(1.11) - .5) > .001 ||
                 InputCountBadge.OpacityAfterExit(1.23) != 0)
@@ -1789,9 +1838,8 @@ namespace IslaDesktop
                 Rect actualBounds = pet.InputBadgeCharacterBounds(out feetCenter);
                 badgeWindow.Place(795511, actualBounds, feetCenter, SystemParameters.WorkArea);
                 badgeWindow.UpdateLayout();
-                var badgeFrame = (Border)badgeWindow.Content;
-                if (((TextBlock)badgeFrame.Child).Text != 795511.ToString("N0") || badgeFrame.Background != Brushes.White)
-                    throw new InvalidDataException("Input badge white background and numeric text");
+                if (badgeWindow.DisplayedNumber != 795511.ToString("N0"))
+                    throw new InvalidDataException("Input toolbar must show only the numeric count");
                 if (!badgeWindow.IsVisible || badgeWindow.IsActive ||
                     Math.Abs(badgeWindow.Left + badgeWindow.ActualWidth / 2 - feetCenter) > 1 ||
                     Math.Abs(badgeWindow.Top - actualBounds.Bottom - 4) > 1 ||

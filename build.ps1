@@ -6,8 +6,17 @@ $exe = Join-Path $temp 'IslaDesktop.exe'
 $baker = Join-Path $temp 'IslaMotionBake.exe'
 $motions = Join-Path $temp 'motions.zip'
 $ledger = Join-Path $temp 'ledger.zip'
+$fontResources = Join-Path $temp 'IslaDesktop.g.resources'
 $bakeLog = "$motions.error.txt"
 try {
+    $resources = [System.Resources.ResourceWriter]::new($fontResources)
+    try {
+        foreach ($file in 'DMSerifDisplay-Regular.ttf', 'OFL.txt') {
+            $stream = [System.IO.File]::OpenRead((Join-Path $PSScriptRoot "fonts/$file"))
+            $resources.AddResource("fonts/$($file.ToLowerInvariant())", $stream, $true)
+        }
+    }
+    finally { $resources.Dispose() }
     $ledgerFiles = @('usage_ledger.py', 'external_prices.py', 'extra_usage.py', 'pricing.json', 'dsh_decode.js', 'THIRD_PARTY_NOTICES.md') |
         ForEach-Object { Join-Path $PSScriptRoot "ledger/$_" }
     Compress-Archive -LiteralPath $ledgerFiles -DestinationPath $ledger
@@ -40,7 +49,7 @@ try {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$ledger,Ledger.zip" $uniformResource @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$ledger,Ledger.zip" "/resource:$fontResources,IslaDesktop.g.resources" $uniformResource @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
@@ -48,6 +57,6 @@ try {
     Get-Item -LiteralPath $destination
 }
 finally {
-    foreach ($item in $exe,$baker,$motions,$ledger,$bakeLog) { if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item } }
+    foreach ($item in $exe,$baker,$motions,$ledger,$fontResources,$bakeLog) { if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item } }
     Remove-Item -LiteralPath $temp
 }
