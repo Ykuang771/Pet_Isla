@@ -28,7 +28,6 @@ namespace IslaDesktop
         private static readonly Brush WarningColor = Brush("#F2C200");
         private readonly QuotaDisplay codex = new QuotaDisplay("Codex");
         private readonly QuotaDisplay antigravity = new QuotaDisplay("Antigravity");
-        private readonly LedgerWorker ledger = new LedgerWorker();
         private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         private readonly DispatcherTimer codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly DispatcherTimer geminiTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
@@ -164,18 +163,16 @@ namespace IslaDesktop
             localTimer.Stop();
             codexTimer.Stop();
             geminiTimer.Stop();
-            ledger.Dispose();
             IsOpen = false;
         }
 
         private async void RefreshLocal(object sender, EventArgs e)
         {
             if (readingLocal) return;
-            ledger.Tick();
             readingLocal = true;
             try
             {
-                var daily = await Task.Run(() => ReadOrNull(() => ReadUsageCache(DateTimeOffset.UtcNow)));
+                var daily = await Task.Run(() => ReadOrNull(() => ReadCcUsage(DateTimeOffset.UtcNow)));
                 if (running)
                 {
                     ShowUsage(daily);
@@ -219,15 +216,15 @@ namespace IslaDesktop
             if (usage == null)
             {
                 tokens.Text = dollars.Text = "—";
-                note.Text = ledger.Starting ? "正在采集本机账本…" : "本机账本暂不可用";
+                note.Text = "暂时无法读取 CC Switch";
                 return;
             }
             tokens.Text = FormatTokens(usage.Tokens);
             dollars.Text = usage.Dollars.HasValue ? "$" + usage.Dollars.Value.ToString("#,0.00", Numbers) : "—";
-            var details = new List<string> { "北京时间 04:00 起" };
-            if (usage.Unpriced > 0) details.Add("含未计价 Token");
+            var details = new List<string> { "CC Switch · 04:00 起" };
+            if (usage.Unpriced > 0) details.Add("含零金额记录");
             if (usage.Updated.HasValue && DateTimeOffset.UtcNow - usage.Updated.Value > TimeSpan.FromMinutes(5))
-                details.Add("采集于 " + usage.Updated.Value.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm", Numbers));
+                details.Add("最近 " + usage.Updated.Value.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm", Numbers));
             note.Text = string.Join(" · ", details);
         }
 
@@ -238,17 +235,17 @@ namespace IslaDesktop
             return tenThousands.ToString("0.00", Numbers) + "万";
         }
 
-        private static Usage ReadUsageCache(DateTimeOffset now)
+        private static Usage ReadCcUsage(DateTimeOffset now)
         {
-            var cache = ReadCache("usage-summary.json");
-            var start = Date(cache, "daily_start");
-            var end = Date(cache, "daily_end");
-            var count = Number(cache, "daily_tokens");
-            if (Value(cache, "ready") as bool? != true || !count.HasValue ||
-                !start.HasValue || !end.HasValue || now < start.Value || now >= end.Value) return null;
-            long unknown = (long)(Number(cache, "daily_unpriced_tokens") ?? 0);
-            decimal? usd = count > 0 && count == unknown ? null : Number(cache, "daily_usd_estimate");
-            return new Usage((long)count.Value, unknown, usd, Date(cache, "updated"));
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".cc-switch", "cc-switch.db");
+            long seconds = (long)(now - Epoch).TotalSeconds;
+            // Beijing 04:00 is 20:00 UTC on the preceding date.
+            long start = seconds - (seconds + 14400) % 86400;
+            var row = CcUsage.Read(path, start, seconds + 1);
+            if (row == null) return null;
+            return new Usage(row.Tokens, row.ZeroCostTokens, row.Dollars,
+                row.Latest > 0 ? Epoch.AddSeconds(row.Latest) : (DateTimeOffset?)null);
         }
 
         private static Quotas ReadCodex()
@@ -328,13 +325,6 @@ namespace IslaDesktop
             catch (OverflowException) { return null; }
             catch (System.ComponentModel.Win32Exception) { return null; }
             catch (AggregateException) { return null; }
-        }
-
-        private static Dictionary<string, object> ReadCache(string name)
-        {
-            string path = Path.Combine(LedgerWorker.DataDirectory, name);
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(file)) return Json(reader.ReadToEnd());
         }
 
         private static Dictionary<string, object> Json(string raw)
@@ -461,26 +451,72 @@ namespace IslaDesktop
             private Quotas snapshot;
             private Quota session, week;
 
+            private readonly TextBlock sessionPace = Label("", 10, Ink, true);
+            private readonly TextBlock weekPace = Label("", 10, Ink, true);
+            private static readonly Brush Fast = Brush("#996000");
+            private static readonly Brush VeryFast = Brush("#C13628");
+
+            private readonly TextBlock sessionGap = Label("", 10, Muted);
+            private readonly TextBlock weekGap = Label("", 10, Muted);
+
+            // Project the average consumption since the start of this quota window.
+            private static string Forecast(decimal remaining, TimeSpan left, bool weekly)
+            {
+                decimal minutes = weekly ? 7 * 24 * 60 : 300;
+                decimal elapsed = minutes - (decimal)left.Ticks / TimeSpan.TicksPerMinute;
+                if (remaining <= 0) return "额度已用完";
+                if (elapsed <= 0) return "等待计时";
+                decimal used = 100m - remaining;
+                if (used <= 0) return "尚未使用";
+                if (elapsed < 1) return "等待更多数据";
+                decimal early = minutes - elapsed * 100m / used;
+                if (early < 0)
+                {
+                    decimal balance = 100m - used * minutes / elapsed;
+                    if (balance < 0.5m) return "预计重置时剩不到1%";
+                    if (balance >= 99.5m) return "预计重置时剩超99%";
+                    return "预计重置时剩 " + decimal.Round(balance).ToString(Numbers) + "%";
+                }
+                if (early < 1) return "预计重置时用完";
+                int total = (int)decimal.Round(early);
+                int hours = total / 60;
+                string duration;
+                if (hours >= 24)
+                    duration = (hours / 24) + "天" + (hours % 24 == 0 ? "" : hours % 24 + "小时");
+                else
+                    duration = (hours == 0 ? "" : hours + "小时") + (total % 60 == 0 ? "" : total % 60 + "分");
+                return "预计提前" + duration + "用完";
+            }
+
+            private static string Pace(decimal remaining, TimeSpan left, bool weekly)
+            {
+                long duration = weekly ? TimeSpan.TicksPerDay * 7 : TimeSpan.TicksPerHour * 5;
+                decimal deficit = Math.Min(100m, left.Ticks * 100m / duration) - remaining;
+                return deficit >= 10m ? "极快" : deficit > 5m ? "偏快" :
+                    deficit < -5m ? "宽裕" : "平稳";
+            }
+
             public QuotaDisplay(string name)
             {
                 Width = Height = 66;
+
                 HorizontalAlignment = HorizontalAlignment.Center;
                 View.Children.Add(this);
                 var title = Label(name, 12, Ink, true);
                 title.Margin = new Thickness(0, 4, 0, 7);
                 title.TextAlignment = TextAlignment.Center;
                 View.Children.Add(title);
-                View.Children.Add(WindowRow("5 小时", SessionColor, sessionValue, sessionReset));
-                View.Children.Add(WindowRow("周额度", WeekColor, weekValue, weekReset));
+                View.Children.Add(WindowRow("5 小时", SessionColor, sessionValue, sessionReset, sessionPace, sessionGap));
+                View.Children.Add(WindowRow("周额度", WeekColor, weekValue, weekReset, weekPace, weekGap));
                 freshness.TextAlignment = TextAlignment.Center;
                 freshness.MinHeight = 14;
                 freshness.Visibility = Visibility.Hidden;
                 View.Children.Add(freshness);
             }
 
-            private static FrameworkElement WindowRow(string label, Brush color, TextBlock value, TextBlock reset)
+            private static FrameworkElement WindowRow(string label, Brush color, TextBlock value, TextBlock reset, TextBlock pace, TextBlock gap)
             {
-                var row = new StackPanel { Width = 106, Margin = new Thickness(0, 0, 0, 4) };
+                var row = new StackPanel { Width = 120, Margin = new Thickness(0, 0, 0, 4) };
                 var line = new DockPanel();
                 var title = Label(label, 11, Muted);
                 var swatch = new Border {
@@ -493,7 +529,12 @@ namespace IslaDesktop
                 line.Children.Add(value);
                 row.Children.Add(line);
                 reset.TextAlignment = TextAlignment.Right;
-                row.Children.Add(reset);
+                var details = new DockPanel();
+                details.Children.Add(pace);
+                details.Children.Add(reset);
+                row.Children.Add(details);
+                gap.MinHeight = 14;
+                row.Children.Add(gap);
                 return row;
             }
 
@@ -508,8 +549,8 @@ namespace IslaDesktop
                 var now = DateTimeOffset.UtcNow;
                 session = Current(snapshot == null ? null : snapshot.Session, now);
                 week = Current(snapshot == null ? null : snapshot.Week, now);
-                ShowWindow(session, sessionValue, sessionReset, now, false, snapshot != null && snapshot.Session != null);
-                ShowWindow(week, weekValue, weekReset, now, true, snapshot != null && snapshot.Week != null);
+                ShowWindow(session, sessionValue, sessionReset, sessionPace, sessionGap, now, false, snapshot != null && snapshot.Session != null);
+                ShowWindow(week, weekValue, weekReset, weekPace, weekGap, now, true, snapshot != null && snapshot.Week != null);
                 var fetched = snapshot == null ? null : snapshot.Fetched;
                 bool cached = fetched.HasValue && now - fetched.Value > TimeSpan.FromMinutes(5);
                 freshness.Visibility = cached ? Visibility.Visible : Visibility.Hidden;
@@ -521,16 +562,20 @@ namespace IslaDesktop
             private static Quota Current(Quota quota, DateTimeOffset now)
             { return quota != null && quota.Reset <= now ? null : quota; }
 
-            private static void ShowWindow(Quota quota, TextBlock value, TextBlock reset,
+            private static void ShowWindow(Quota quota, TextBlock value, TextBlock reset, TextBlock pace, TextBlock gap,
                 DateTimeOffset now, bool weekly, bool wasReported)
             {
                 value.Text = quota == null ? "—" : decimal.Round(quota.Remaining).ToString(Numbers) + "%";
-                reset.ToolTip = null;
+                gap.Text = pace.Text = "";
                 if (quota == null) { reset.Text = wasReported ? "等待刷新" : "暂不可用"; return; }
                 if (!quota.Reset.HasValue) { reset.Text = "未开始计时"; return; }
+                var left = quota.Reset.Value - now;
+                pace.Text = Pace(quota.Remaining, left, weekly);
+                gap.Text = Forecast(quota.Remaining, left, weekly);
+                pace.Foreground = pace.Text == "极快" ? VeryFast : pace.Text == "偏快" ? Fast :
+                    pace.Text == "宽裕" ? SessionColor : WeekColor;
                 var localReset = quota.Reset.Value.ToOffset(TimeSpan.FromHours(8));
                 reset.Text = weekly ? WeekCountdown(quota.Reset.Value, now) : localReset.ToString("HH:mm", Numbers) + " 重置";
-                if (weekly) reset.ToolTip = localReset.ToString("MM-dd HH:mm", Numbers) + " 重置";
             }
 
             protected override void OnRender(DrawingContext drawing)
