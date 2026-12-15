@@ -28,11 +28,15 @@ namespace IslaDesktop
         private static readonly Brush WarningColor = Brush("#F2C200");
         private readonly QuotaDisplay codex = new QuotaDisplay("Codex");
         private readonly QuotaDisplay antigravity = new QuotaDisplay("Antigravity");
-        private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly DispatcherTimer geminiTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         private bool readingLocal, readingCodex, readingGemini, running;
         private DateTimeOffset geminiFetched;
+        private FileSystemWatcher watcher;
+        private readonly DispatcherTimer writeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        private static readonly string DbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".cc-switch", "cc-switch.db");
         private Dock panelSide;
         private Rect petBounds, sideArea;
 
@@ -65,11 +69,21 @@ namespace IslaDesktop
             {
                 if (e.Key == Key.Escape) { IsOpen = false; e.Handled = true; }
             };
+            writeTimer.Tick += delegate { writeTimer.Stop(); RefreshLocal(this, EventArgs.Empty); };
             localTimer.Tick += RefreshLocal;
+            Closed += delegate {
+                codexTimer.Interval = TimeSpan.FromSeconds(30);
+                geminiTimer.Interval = TimeSpan.FromMinutes(2);
+            };
             codexTimer.Tick += RefreshCodex;
             geminiTimer.Tick += RefreshGemini;
             Opened += delegate
             {
+                codexTimer.Interval = TimeSpan.FromSeconds(15);
+                geminiTimer.Interval = TimeSpan.FromSeconds(30);
+                RefreshLocal(this, EventArgs.Empty);
+                RefreshCodex(this, EventArgs.Empty);
+                RefreshGemini(this, EventArgs.Empty);
                 codex.RefreshClock();
                 antigravity.RefreshClock();
             };
@@ -145,10 +159,37 @@ namespace IslaDesktop
         private static double LimitTo(double value, double min, double max)
         { return Math.Max(min, Math.Min(max, value)); }
 
+        private FileSystemWatcher WatchUsage()
+        {
+            string folder = Path.GetDirectoryName(DbPath);
+            if (!Directory.Exists(folder)) return null;
+            var files = new FileSystemWatcher(folder, "cc-switch.db*");
+            try
+            {
+                files.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
+                files.Changed += UsageChanged;
+                files.Created += UsageChanged;
+                files.Renamed += UsageChanged;
+                files.EnableRaisingEvents = true;
+                return files;
+            }
+            catch { files.Dispose(); throw; }
+        }
+
+        private void UsageChanged(object sender, FileSystemEventArgs e)
+        {
+            // Ignore shared-memory activity caused by our own SQLite reads.
+            if (e.Name != "cc-switch.db" && e.Name != "cc-switch.db-wal") return;
+            Dispatcher.BeginInvoke(new Action(delegate {
+                if (running && !writeTimer.IsEnabled) writeTimer.Start();
+            }));
+        }
+
         public void Start()
         {
             if (running) return;
             running = true;
+            watcher = ReadOrNull(WatchUsage);
             localTimer.Start();
             codexTimer.Start();
             geminiTimer.Start();
@@ -160,6 +201,8 @@ namespace IslaDesktop
         public void Stop()
         {
             running = false;
+            if (watcher != null) { watcher.Dispose(); watcher = null; }
+            writeTimer.Stop();
             localTimer.Stop();
             codexTimer.Stop();
             geminiTimer.Stop();
@@ -168,7 +211,8 @@ namespace IslaDesktop
 
         private async void RefreshLocal(object sender, EventArgs e)
         {
-            if (readingLocal) return;
+            if (!running) return;
+            if (readingLocal) { writeTimer.Start(); return; }
             readingLocal = true;
             try
             {
@@ -221,10 +265,10 @@ namespace IslaDesktop
             }
             tokens.Text = FormatTokens(usage.Tokens);
             dollars.Text = usage.Dollars.HasValue ? "$" + usage.Dollars.Value.ToString("#,0.00", Numbers) : "—";
-            var details = new List<string> { "CC Switch · 04:00 起" };
+            var details = new List<string> { "CC Switch · 00:00 起" };
             if (usage.Unpriced > 0) details.Add("含零金额记录");
             if (usage.Updated.HasValue && DateTimeOffset.UtcNow - usage.Updated.Value > TimeSpan.FromMinutes(5))
-                details.Add("最近 " + usage.Updated.Value.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm", Numbers));
+                details.Add("末条 " + usage.Updated.Value.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm", Numbers));
             note.Text = string.Join(" · ", details);
         }
 
@@ -237,12 +281,10 @@ namespace IslaDesktop
 
         private static Usage ReadCcUsage(DateTimeOffset now)
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".cc-switch", "cc-switch.db");
             long seconds = (long)(now - Epoch).TotalSeconds;
-            // Beijing 04:00 is 20:00 UTC on the preceding date.
-            long start = seconds - (seconds + 14400) % 86400;
-            var row = CcUsage.Read(path, start, seconds + 1);
+            // Beijing 00:00 is 16:00 UTC on the preceding date.
+            long start = seconds - (seconds + 28800) % 86400;
+            var row = CcUsage.Read(DbPath, start, seconds + 1);
             if (row == null) return null;
             return new Usage(row.Tokens, row.ZeroCostTokens, row.Dollars,
                 row.Latest > 0 ? Epoch.AddSeconds(row.Latest) : (DateTimeOffset?)null);

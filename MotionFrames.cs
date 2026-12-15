@@ -19,13 +19,17 @@ namespace IslaDesktop
             Pose.ContactFar, Pose.RecoilFar, Pose.PassingFar, Pose.ReachFar };
         public static readonly Pose[] SeatPoses = { Pose.Sit, Pose.SitFront, Pose.SitSide };
         private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
-        private const int WalkFrames = 64;
+        private const int WalkFrames = 120;
+        // Only the secondary motion uses a reduced phase grid during acceleration.
+        private const int RampPhases = 32, RampLevels = 8;
+        private readonly BitmapSource[] rampHair = new BitmapSource[RampFrameCount];
+        private const int RampFrameCount = (RampLevels - 1) * RampPhases;
         private const int StandingFrames = 120;
         private const double StandingPeriod = 4, StandingEyeBoundary = 52;
-        private const double NearEyeX = 90.05, NearEyeY = 47.25, FarEyeX = 97.4, FarEyeY = 47.0;
+        private const double NearEyeX = 89.88, NearEyeY = 46.3, FarEyeX = 98.68, FarEyeY = 46.0;
         private readonly DrawingImage[] standing = new DrawingImage[StandingFrames];
         private readonly DrawingImage[,] standingBlinks = new DrawingImage[StandingFrames, Steps];
-        private readonly BitmapSource[] walkHair = new BitmapSource[WalkFrames];
+        private readonly BitmapSource[] walkHair = new BitmapSource[RampPhases];
         private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
         private BitmapSource neutralHair;
         private WalkCycle walkCycle;
@@ -80,6 +84,7 @@ namespace IslaDesktop
         private void ValidateWalkDrawings()
         {
             WalkCycle.Validate();
+            if (walkHair.Any(frame => frame == null) || rampHair.Any(frame => frame == null)) throw new InvalidDataException("Missing acceleration frame");
             if (walkNeutral == null) throw new InvalidDataException("Missing neutral walk drawing");
             for (int frame = 0; frame < WalkFrames; frame++)
                 if (walking[frame] == null)
@@ -109,7 +114,11 @@ namespace IslaDesktop
             double phase = cycles - Math.Floor(cycles);
             int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
             if (strength >= 1) return walking[frame];
-            return walkCycle.Draw(phase, strength, walkCycle.BakeHair(phase, strength));
+            int level = (int)Math.Round(strength * RampLevels);
+            int sample = (int)Math.Round(phase * RampPhases) % RampPhases;
+            var hair = level == 0 ? neutralHair : level == RampLevels ? walkHair[sample]
+                : rampHair[(level - 1) * RampPhases + sample];
+            return walkCycle.Draw(phase, strength, hair);
         }
 
         public DrawingImage SeatEntryAt(Pose pose, double progress)
@@ -273,6 +282,17 @@ namespace IslaDesktop
             for (int i = 0; i < 6; i++)
                 quarterSleep[i] = SeatedIdleMotion.RegisterQuarterSeat(quarterSleep[i], quarter, 1 - Ease((i + .35) / 6),
                     i < farHandDrops.Length ? farHandDrops[i] : 0);
+            var originalIdle = seated["floor"][0];
+            seated["floor"][0] = UprightProportions(originalIdle, 1, 91, 55);
+            seated["floor"][1] = UprightProportions(seated["floor"][1], .65, 96, 60);
+            seated["floor"][2] = UprightProportions(seated["floor"][2], .32, 98, 70);
+            var turn = seated["upright-turn"];
+            for (int i = 0; i < turn.Length; i++)
+                turn[i] = UprightProportions(turn[i], 1, i < 4 ? 93 : i == 4 ? 91 : 89, 55, i);
+            foreach (var clip in seated)
+                if (clip.Key == "upright-turn" || clip.Key.StartsWith("entry-", StringComparison.Ordinal))
+                    for (int i = 0; i < clip.Value.Length; i++)
+                        clip.Value[i] = SoftenTransitionInk(clip.Value[i]);
             art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
@@ -288,8 +308,30 @@ namespace IslaDesktop
                 var contact = art[Pose.Contact];
                 var cycle = new WalkCycle(contact.Image, SpriteBounds(contact), Art.LoadWalkingUniform());
                 WritePng(zip, "gait/neutral.png", cycle.BakeHair(0, 0), WalkCycle.HairBounds);
+                for (int i = 0; i < RampFrameCount; i++)
+                    WritePng(zip, "ramp/" + i + ".png", cycle.BakeHair(
+                        (i % RampPhases) / (double)RampPhases,
+                        (1 + i / RampPhases) / (double)RampLevels), WalkCycle.HairBounds);
+                for (int frame = 0; frame < RampPhases; frame++)
+                    WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)RampPhases, 1), WalkCycle.HairBounds);
+                // Flatten the articulated drawings once, so steady walking only swaps one texture.
                 for (int frame = 0; frame < WalkFrames; frame++)
-                    WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)WalkFrames, 1), WalkCycle.HairBounds);
+                {
+                    double phase = frame / (double)WalkFrames;
+                    var drawing = cycle.Draw(phase, 1, cycle.BakeHair(phase, 1));
+                    var bounds = VisibleBounds(drawing);
+                    int x = (int)Math.Floor(bounds.Left) - 1, y = (int)Math.Floor(bounds.Top) - 1;
+                    int width = (int)Math.Ceiling(bounds.Right) + 1 - x;
+                    int height = (int)Math.Ceiling(bounds.Bottom) + 1 - y;
+                    var visual = new DrawingVisual();
+                    RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+                    using (var dc = visual.RenderOpen())
+                        dc.DrawImage(drawing, new Rect(-x, -y, Width, Height));
+                    var bitmap = new RenderTargetBitmap(width * IdleDensity, height * IdleDensity,
+                        96 * IdleDensity, 96 * IdleDensity, PixelFormats.Pbgra32);
+                    bitmap.Render(visual);
+                    WritePng(zip, "stride/" + frame + ".png", bitmap, new Rect(x, y, width, height));
+                }
                 foreach (var pose in IdleGestures)
                     Write(zip, pose.ToString(), IdleGesture(idlePixels, pose, 1), IdleDensity);
                 Rect standingCrop = SpriteBounds(art[Pose.Idle]);
@@ -297,7 +339,7 @@ namespace IslaDesktop
                 using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("StandingInhale.png"))
                 {
                     var inhale = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                    inhalePixels = Raster(inhale, standingCrop, IdleDensity);
+                    inhalePixels = Raster(inhale, SpriteBounds(originalIdle), IdleDensity);
                 }
                 standingCrop.Inflate(5, 0);
                 for (int frame = 0; frame < StandingFrames; frame++)
@@ -335,6 +377,85 @@ namespace IslaDesktop
                         Write(zip, key + "/" + i, Warp(a, b, forward, backward, i / (double)Steps));
                 }
             }
+        }
+
+        // Reduce heavy silhouette ink in the turn and landing cels without recoloring
+        // the interior black trim, pupils, orange piping or existing shadows.
+        private static Sprite SoftenTransitionInk(Sprite cel)
+        {
+            var src = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
+            int w = src.PixelWidth, h = src.PixelHeight;
+            var data = new byte[w*h*4];
+            src.CopyPixels(data, w*4, 0);
+            var dst = (byte[])data.Clone();
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int k = (y*w+x)*4;
+                double a = data[k+3]/255d;
+                if (a == 0) continue;
+                double light = (data[k]+2*data[k+1]+data[k+2])/(4*a);
+                if (light >= 152) continue;
+                double edge = 0;
+                for (int v=-3; v<=3; v++)
+                for (int u=-3; u<=3; u++)
+                {
+                    int xx=x+u, yy=y+v;
+                    if (xx>=0 && yy>=0 && xx<w && yy<h && data[(yy*w+xx)*4+3]>90) continue;
+                    edge = Math.Max(edge, 1 - (u*u+v*v)/14d);
+                }
+                double lift = edge * .54 * (152-light);
+                for (int c=0; c<3; c++)
+                    dst[k+c]=(byte)Math.Min(data[k+3], Math.Round(data[k+c] + lift*a));
+            }
+            return new Sprite(BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,dst,w*4),
+                cel.Height,cel.AnchorX,cel.AnchorY);
+        }
+
+        // Register to the chin and soles. Keep the shoulders, jacket and hands fixed.
+        private static Sprite UprightProportions(Sprite sprite, double amount, double center, double chin, int turnIndex = -1)
+        {
+            const int d = IdleDensity, w = Width * d, h = Height * d;
+            var src = Raster(sprite, d);
+            var bounds = SpriteBounds(sprite);
+            // Add room above the crown only. The bottom edge is also the floor hitbox.
+            bounds = new Rect(bounds.X - 7, bounds.Y - 6, bounds.Width + 14, bounds.Height + 6);
+            int left = (int)Math.Floor(bounds.Left), top = (int)Math.Floor(bounds.Top);
+            int width = (int)Math.Ceiling(bounds.Right) - left, height = (int)Math.Ceiling(bounds.Bottom - 1e-6) - top + (turnIndex >= 0 && turnIndex <= 2 ? 1 : 0);
+            byte[] dst = new byte[width * height * d * d * 4];
+            var rgba = new double[4];
+            for (int j = 0; j < height*d; j++)
+            {
+                double y = top + j/(double)d;
+                double head = amount * Ease((chin + 9 - y)/14);
+                double leg = amount * Ease((y - 111)/11) * Ease((158 - y)/10);
+                for (int i = 0; i < width*d; i++)
+                {
+                    double x = left + i/(double)d;
+                    double sx = center + (x-center)/(1 + .20*head);
+                    double sy = chin + (y-chin)/(1 + .125*head);
+                    double mid = 91 - 1.8*Ease((y-118)/34);
+                    double offset = x-mid;
+                    double axis = 5.7*(2*Ease((offset+1.5)/3)-1);
+                    sx += leg * .19 * (offset-axis) * Ease((20-Math.Abs(offset))/6);
+                    if (turnIndex >= 0 && turnIndex <= 2)
+                    {
+                        // Register the overlapping profile boots to the walking silhouette.
+                        double profile = 1 - turnIndex * .25;
+                        double feet = Ease((y - 146)/12);
+                        sx += feet * profile * (.245 * (x - 94) + 1.25);
+                        sx += leg * profile * .12 * (x - 94);
+                        sy -= .82 * feet;
+                        // Keep the gaze level as she pivots onto the leading foot.
+                        sy -= head * (.85 + .35 * turnIndex);
+                    }
+                    Sample(src, sx*d, sy*d, rgba, w, h);
+                    for(int c=0;c<4;c++) dst[(j*width*d+i)*4+c]=(byte)Math.Round(rgba[c]);
+                }
+            }
+            RemoveDetachedPixels(dst, width*d);
+            var image = BitmapSource.Create(width*d,height*d,96,96,PixelFormats.Pbgra32,null,dst,width*d*4);
+            return new Sprite(image,height,(AnchorX-left)/(double)width,(AnchorY-top)/(double)height);
         }
 
         private static Rect SpriteBounds(Sprite sprite)
@@ -425,7 +546,16 @@ namespace IslaDesktop
                             data.BaseStream.CopyTo(png);
                             png.Position = 0;
                             var original = BitmapFrame.Create(png, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                            if (entry.FullName.StartsWith("gait/", StringComparison.Ordinal))
+                            if (entry.FullName.StartsWith("stride/", StringComparison.Ordinal))
+                            {
+                                bank.walking[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
+                            }
+                            else if (entry.FullName.StartsWith("ramp/", StringComparison.Ordinal))
+                            {
+                                original.Freeze();
+                                bank.rampHair[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = original;
+                            }
+                            else if (entry.FullName.StartsWith("gait/", StringComparison.Ordinal))
                             {
                                 original.Freeze();
                                 if (entry.Name == "neutral.png") bank.neutralHair = original;
@@ -484,7 +614,7 @@ namespace IslaDesktop
             var walkingBounds = VisibleBounds(bank.walkNeutral);
             for (int frame = 0; frame < WalkFrames; frame++)
             {
-                bank.walking[frame] = bank.walkCycle.Draw(frame / (double)WalkFrames, 1, bank.walkHair[frame]);
+                if (bank.walking[frame] == null) throw new InvalidDataException("Missing stride frame " + frame);
                 walkingBounds.Union(VisibleBounds(bank.walking[frame]));
             }
             // Use one clearance rectangle for both directions so the badge does not sway with the gait.
@@ -628,8 +758,8 @@ namespace IslaDesktop
                     switch (pose)
                     {
                         case Pose.IdleBlink:
-                            sy += BlinkOffset(dx, dy, NearEyeX, NearEyeY, 2.2) * amount;
-                            sy += BlinkOffset(dx, dy, FarEyeX, FarEyeY, 1.75) * amount;
+                            sy += BlinkOffset(dx, dy, NearEyeX, NearEyeY, 2.65) * amount;
+                            sy += BlinkOffset(dx, dy, FarEyeX, FarEyeY, 2.1) * amount;
                             break;
                         case Pose.IdleLook:
                             sx += (2.2 + (dy - 44) * .065) * head * amount;

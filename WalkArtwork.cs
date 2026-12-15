@@ -9,13 +9,11 @@ namespace IslaDesktop
     {
         private static readonly Brush ClothLight = Paint(220, 220, 227);
         private static readonly Brush Skin = Paint(243, 216, 201);
-        private static readonly Brush SkinShade = Paint(222, 186, 169);
-        private static readonly Brush SkinLight = Paint(250, 226, 211);
-        private static readonly Brush FarSkin = Paint(230, 197, 182);
-        private static readonly Brush FarSkinShade = Paint(205, 169, 154);
-        private static readonly Brush FarSkinLight = Paint(238, 209, 192);
-        private static readonly Pen SkinEdge = Edge(Paint(143, 118, 110), .55);
-        private static readonly Pen FarSkinEdge = Edge(Paint(131, 105, 105), .51);
+        private static readonly Brush SkinShade = Paint(230, 196, 181);
+        private static readonly Brush FarSkin = Paint(236, 204, 190);
+        private static readonly Brush FarSkinShade = Paint(216, 182, 170);
+        private static readonly Pen SkinEdge = Edge(Paint(158, 126, 116), .38);
+        private static readonly Pen FarSkinEdge = Edge(Paint(154, 123, 115), .38);
         private static readonly Pen FoldEdge = Edge(Paint(166, 163, 176), .42);
         private static readonly Pen FoldLight = Edge(ClothLight, .50);
 
@@ -30,19 +28,18 @@ namespace IslaDesktop
         private static readonly Geometry Tie = Shape("M 94.5,56.7 Q 96.3,57 97.8,60.1 L 102.2,68 103.6,74 104.4,85.8 Q 104.3,89 103.4,90.1 Q 101.6,89.8 100.9,87.3 L 101.1,75.3 Q 99.6,64.7 94.5,56.7 Z");
         private static readonly Geometry ShoulderCel = Shape("M 87,56.3 C 89.8,55.6 92.4,58.6 93,61.3 Q 94.7,65.6 91.7,70.5 L 84.2,71.4 Q 82,67.6 82.3,63.3 Q 82.9,58.6 87,56.3 Z");
         private static readonly Geometry HandCel = Shape("M 86.4,105.4 Q 88.9,105.8 91.9,105.1 L 92.9,107.3 Q 93.8,111.1 92.8,112.6 L 91.6,114.1 Q 89.9,115.1 88.8,114.4 Q 86.2,113.3 86.4,109.1 Z");
-        private static readonly Point BootOrigin = new Point(103.2, 164.9);
-        // Boot contact follows the heel and toe of the painted sole.
-        private static readonly Geometry Boot = Shape("M -6.4,-8.1 3.7,-9.1 3.8,-2.4 Q 4.6,.3 9.5,2.5 L 13.4,4.5 Q 15.2,6 14.7,7.5 Q 12.3,8.9 6.2,8.85 L .3,7.95 -4.6,8.55 Q -6.2,8.1 -6.2,6 L -6,1.2 Z");
-        private static readonly Geometry BootCel = Shape("M 94,154.7 L 96.5,156.8 Q 101.5,156.7 106.5,155.4 L 110,153.8 121,175 94,175 Z");
-        private static readonly Geometry BootSideSeam = Shape("M -4.5,-5.4 Q -4.2,-1 -2.4,1.8 Q -1.1,3.3 .4,4.1 M -4.8,2 Q -3.8,3.5 -3.8,5.7");
-        private static readonly Geometry BootCreases = Shape("M -2.5,-2.3 Q -.4,-2.7 1.6,-1.5 M .1,1.35 Q 2.6,.95 4.7,2.85");
-        private static readonly Geometry BootCap = Shape("M 9.1,2.8 Q 7.9,4.5 7.2,6.7");
-        private static readonly Geometry BootWelt = Shape("M -5.3,6.45 Q -2.3,6.65 .1,6.35 Q 4.8,7.65 8.3,7.55 Q 11.8,7.45 14,6.45");
-        private static readonly Geometry BootTread = Shape("M -4.15,7.35 L -3.8,8 M -2.25,7.28 L -1.9,7.9 M 8.6,8 L 8.8,8.6 M 10.45,7.9 L 10.62,8.4 M 12.2,7.6 L 12.42,8.04");
-        private static readonly Pen BootSeamPen = Edge(Paint(120, 116, 132), .45);
-        private static readonly Pen BootCreasePen = Edge(Paint(153, 146, 161), .51);
-        private static readonly Pen BootWeltPen = Edge(Paint(121, 117, 130), .47);
-        private static readonly Pen BootTreadPen = Edge(Paint(149, 145, 157), .42);
+        // One contour for both the contact solver and the sole. The shaft follows
+        // the shin independently, so the ankle can flex without rotating the cuff.
+        private static readonly Geometry Boot = Shape("M -6,-1 Q -6,3 -6,6 Q -6,8.1 -4.6,8.55 L .3,7.95 6.2,8.85 Q 12.3,8.9 14.7,7.5 Q 15.2,6 13.4,4.5 C 10.8,2.65 6.5,3.25 3.6,-1 Z");
+        private static readonly Geometry Sole = Shape("M -6.3,5.85 Q -2,5.48 3.6,6.42 Q 8.5,7.24 10.8,5.82 Q 12.25,4.58 15.2,4.6 L 16,10 -7,10 Z");
+        private static readonly Geometry ToeShade = Shape("M -7,-3 Q -4,-2 -2.85,2 Q -1.8,5 3.9,6.6 L -7,8 Z");
+        private static readonly Geometry Cuff = Shape("M -6.35,-9 Q -1.3,-7.6 4.1,-9.3 L 4.3,-5.65 Q -1,-4.45 -6.5,-5.6 Z");
+        private static readonly Geometry Strap = Shape("M -6.4,-7.48 Q -.9,-6.25 4.25,-7.8 L 4.3,-5.85 Q -.9,-4.52 -6.46,-5.82 Z");
+        private static readonly Geometry Tab = Shape("M .4,-6.48 L 3.35,-6.94 3.4,-6.21 .52,-5.8 Z");
+        private static readonly Brush Leather = Paint(225,224,232), BackLeather = Paint(204,202,215);
+        private static readonly Brush LeatherShade = Paint(202,200,211), BackShade = Paint(187,185,199);
+        private static readonly Brush Rubber = Paint(75,73,82), Buckle = Paint(211,137,69);
+        private static readonly Pen BootInk = Edge(Paint(102,99,114), .39);
         private static readonly Rect FrameBounds = new Rect(0, 0, MotionFrames.Width, MotionFrames.Height);
 
         // The source sections trace the borders of the illustrated sleeve,
@@ -59,7 +56,6 @@ namespace IslaDesktop
         private readonly BitmapSource source, farSource, uniform;
         private readonly Rect sourceBounds, uniformBounds;
         private readonly MatrixTransform uniformBindingPlacement;
-        private readonly ImageBrush bootTextureMask;
         private readonly byte[] celPixels, sleevePixels;
         private readonly int celWidth, celHeight;
 
@@ -73,12 +69,6 @@ namespace IslaDesktop
             uniformBindingPlacement = new MatrixTransform(uniformScale, 0, 0, uniformScale,
                 uniformBounds.X - 335 * uniformScale, uniformBounds.Y - 204 * uniformScale);
             uniformBindingPlacement.Freeze();
-            bootTextureMask = new ImageBrush(source)
-            {
-                ViewportUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill,
-                Viewport = new Rect(bounds.TopLeft - (Vector)BootOrigin, bounds.Size)
-            };
-            bootTextureMask.Freeze();
             var cel = new FormatConvertedBitmap(source, PixelFormats.Pbgra32, null, 0);
             celWidth = cel.PixelWidth;
             celHeight = cel.PixelHeight;
@@ -127,7 +117,9 @@ namespace IslaDesktop
                 dc.PushTransform(new RotateTransform(stride.TorsoPitch, 91, 105));
                 DrawUniform(dc, stride);
                 dc.PushTransform(new RotateTransform(stride.HeadLag, 90.3, 53.7));
+                dc.PushTransform(new ScaleTransform(1.16, 1.105, 92, 44));
                 dc.DrawImage(hair, HairBounds);
+                dc.Pop();
                 dc.Pop();
                 dc.Pop();
                 dc.Pop();
@@ -159,7 +151,15 @@ namespace IslaDesktop
         private void DrawUniform(DrawingContext dc, Stride stride)
         {
             dc.DrawGeometry(Skin, null, Armhole);
+            // Pin the waist while the hem trails the hip rotation.
+            dc.PushClip(new RectangleGeometry(new Rect(65, 45, 60, 48)));
             dc.DrawImage(uniform, uniformBounds);
+            dc.Pop();
+            dc.PushTransform(new SkewTransform(stride.HemSwing, 0, 91, 93));
+            dc.PushClip(new RectangleGeometry(new Rect(65, 92.75, 60, 30)));
+            dc.DrawImage(uniform, uniformBounds);
+            dc.Pop();
+            dc.Pop();
             dc.PushTransform(uniformBindingPlacement);
             dc.DrawGeometry(UniformBinding, null, BindingExtensions);
             dc.Pop();
@@ -197,92 +197,118 @@ namespace IslaDesktop
         {
             Point hip = leg.Root, knee = leg.Joint, ankle = leg.End;
             Vector thigh = knee - hip, shin = ankle - knee;
-            Vector hipSide = Side(thigh), kneeSide = Side(thigh + shin), shinSide = Side(shin);
-            Vector kneeAxis = new Vector(-kneeSide.Y, kneeSide.X);
-            double bend = Ease((Math.Abs(Vector.AngleBetween(thigh, shin)) - 8) / 46);
-            Point frontHip = hip + hipSide * 6.35 - thigh * .11;
-            Point rearHip = hip - hipSide * 6.35 - thigh * .12;
-            Point frontKnee = knee + kneeSide * (4.40 + .63 * bend) - kneeAxis * .54;
-            Point rearKnee = knee - kneeSide * (3.15 - .53 * bend);
-            Point shinFront = knee + shin * .39 + shinSide * 3.40;
-            Point calf = knee + shin * .32 - shinSide * (5.24 + .50 * bend);
-            Matrix foot = new RotateTransform(leg.EndRotation).Value;
-            Point frontAnkle = ankle + foot.Transform(new Vector(2.55, -6.95));
-            Point rearAnkle = ankle + foot.Transform(new Vector(-4.15, -6.95));
+            Vector hipSide = Side(thigh), shinSide = Side(shin);
+            Vector upper = thigh / thigh.Length, lower = shin / shin.Length;
+            Vector axis = upper + lower;
+            axis.Normalize();
+            Vector across = Side(axis);
+            double bend = Ease((Math.Abs(Vector.AngleBetween(thigh, shin)) - 9) / 51);
+            Point frontHip = hip + hipSide * 5.52 - upper * 3;
+            Point rearHip = hip - hipSide * 5.52 - upper * 3;
+            Point kneecap = knee + across * 3.48 - axis * .22;
+            Point hollow = knee - across * (3.18 + .98 * bend) + axis * .4;
+            Point calf = knee + lower * 9.8 - shinSide * 4.62;
+            Point shinFront = knee + lower * 10.7 + shinSide * 2.94;
+            Matrix foot = new RotateTransform(.84 * Tilt(shin) + .16 * leg.EndRotation).Value;
+            Point frontAnkle = ankle + foot.Transform(new Vector(2.25, -6.95));
+            Point rearAnkle = ankle + foot.Transform(new Vector(-3.58, -6.95));
+
+            // Keep a common tangent on each side of the joint, even at peak flexion.
+            Point upperFront = knee - upper * 5.8 + hipSide * 3.78;
+            Point upperBack = knee - upper * 5.4 - hipSide * 3.74;
             var silhouette = ClosedPath(rearHip, c =>
             {
-                c.QuadraticBezierTo(hip - thigh * .24, frontHip, true, true);
-                c.BezierTo(hip + thigh * .34 + hipSide * 7.35, frontKnee - kneeAxis * 5.35, frontKnee, true, true);
-                c.BezierTo(frontKnee + kneeAxis * 3.65, shinFront - shin * .13, shinFront, true, true);
-                c.BezierTo(shinFront + shin * .16, frontAnkle - shin * .19, frontAnkle, true, true);
-                c.QuadraticBezierTo(ankle + foot.Transform(new Vector(-.7, -5.50)), rearAnkle, true, true);
-                c.BezierTo(rearAnkle - shin * .14, calf + shin * .20, calf, true, true);
-                c.BezierTo(calf - shin * .13, rearKnee + shin * .09, rearKnee, true, true);
-                c.BezierTo(rearKnee - thigh * .095, hip + thigh * .34 - hipSide * 7.05, rearHip, true, true);
+                c.QuadraticBezierTo(hip - upper * 7, frontHip, true, true);
+                c.BezierTo(frontHip + upper * 12 + hipSide * .9,
+                    upperFront - upper * 7 + hipSide * .58, upperFront, true, true);
+                c.BezierTo(upperFront + upper * 2.9 - hipSide * .24,
+                    kneecap - axis * 2.8, kneecap, true, true);
+                c.BezierTo(kneecap + axis * 3.2, shinFront - lower * 4.8, shinFront, true, true);
+                c.BezierTo(shinFront + lower * 4, frontAnkle - lower * 4.2, frontAnkle, true, true);
+                c.LineTo(rearAnkle, true, true);
+                c.BezierTo(rearAnkle - lower * 5.8 + shinSide * .4, calf + lower * 5, calf, true, true);
+                c.BezierTo(calf - lower * 3.9, hollow + axis * (3.05 - .32*bend), hollow, true, true);
+                c.BezierTo(hollow - axis * (2.55 - .22*bend), upperBack + upper * 1.9 + hipSide * .34,
+                    upperBack, true, true);
+                c.BezierTo(upperBack - upper * 7.5 - hipSide * 1.4,
+                    rearHip + upper * 10 - hipSide * .72, rearHip, true, true);
             });
             dc.DrawGeometry(far ? FarSkin : Skin, far ? FarSkinEdge : SkinEdge, silhouette);
             dc.PushClip(silhouette);
             var shade = far ? FarSkinShade : SkinShade;
-
-            // The skirt shadow wraps around the thigh before joining the shallow rear plane.
-            dc.DrawGeometry(shade, null, ClosedPath(rearHip - hipSide * 1.3 - thigh * .12, c =>
+            // Restrict the cast shadow to the hem. Separate the calf half-tone
+            // from the thigh so no stripe crosses the back of the knee.
+            dc.PushOpacity(.69);
+            dc.DrawGeometry(shade, null, ClosedPath(rearHip - hipSide * 2 - upper * 3, c =>
             {
-                c.LineTo(frontHip + hipSide * 1.1 - thigh * .06, true, true);
-                c.BezierTo(frontHip + thigh * .17, hip - hipSide * 3.3 + thigh * .09,
-                    hip - hipSide * 3.55 + thigh * .32, true, true);
-                c.BezierTo(hip - hipSide * 3.75 + thigh * .62, rearKnee + kneeSide * 1.68 - kneeAxis * 2.8,
-                    rearKnee + kneeSide * (1.40 + .63 * bend), true, true);
-                c.BezierTo(rearKnee + shin * .12 - shinSide * .25, calf + shinSide * 2.10 + shin * .02,
-                    rearAnkle + shinSide * .88, true, true);
-                c.LineTo(rearAnkle - shinSide * 2.2, true, true);
-                c.LineTo(calf - shinSide * 2.8, true, true);
-                c.LineTo(rearKnee - kneeSide * 3.1, true, true);
-                c.LineTo(rearHip - hipSide * 2.5, true, true);
-            }));
-
-            dc.PushOpacity(far ? .58 : .83);
-            dc.DrawGeometry(far ? FarSkinLight : SkinLight, null, ClosedPath(hip + thigh * .26 + hipSide * 2.05, c =>
-            {
-                c.QuadraticBezierTo(frontKnee - kneeAxis * 5.2 - kneeSide * 1.6, frontKnee - kneeSide * .9, true, true);
-                c.QuadraticBezierTo(knee + kneeAxis * 5 + kneeSide * 2.0, knee + kneeAxis * 4.8 + kneeSide * .45, true, true);
-                c.QuadraticBezierTo(knee - kneeAxis * 3.0 - kneeSide * .25, hip + thigh * .26 + hipSide * 2.05, true, true);
-            }));
-            dc.DrawGeometry(far ? FarSkinLight : SkinLight, null, ClosedPath(knee + shin * .23 + shinSide * 1.45, c =>
-            {
-                c.QuadraticBezierTo(shinFront - shinSide * .45, frontAnkle - shin * .16 - shinSide * .38, true, true);
-                c.QuadraticBezierTo(knee + shin * .48 - shinSide * .15, knee + shin * .23 + shinSide * 1.45, true, true);
+                c.LineTo(frontHip + hipSide * 3 - upper * 3, true, true);
+                c.LineTo(frontHip + hipSide * 3 + upper * 6, true, true);
+                c.QuadraticBezierTo(hip - hipSide * 4 + upper * 4,
+                    hip - hipSide * 4.5 + upper * 10, true, true);
+                c.LineTo(hip - hipSide * 7 + upper * 18, true, true);
             }));
             dc.Pop();
-
-            // The small knee shadow follows the rounded lower edge of the kneecap during flexion.
-            dc.PushOpacity((far ? .45 : .69) * bend);
-            dc.DrawGeometry(shade, null, ClosedPath(frontKnee - kneeSide * .63 + kneeAxis * 1.42, c =>
+            // Round the patella with a short, low-contrast plane below the joint.
+            dc.PushOpacity(.22 + .12 * bend);
+            dc.DrawGeometry(shade, null, ClosedPath(kneecap - across * .58 + axis * .38, c =>
             {
-                c.QuadraticBezierTo(knee + kneeSide * 2.3 + kneeAxis * 3.9, knee + kneeSide * .25 + kneeAxis * 2.7, true, true);
-                c.QuadraticBezierTo(knee + kneeSide * 1.1 + kneeAxis * 5, frontKnee - kneeSide * .86 + kneeAxis * 3.30, true, true);
+                c.QuadraticBezierTo(knee + axis * 2.45 + across * 1.6, knee + axis * 2.3, true, true);
+                c.QuadraticBezierTo(knee + axis * 3.5 + across * 2.4, kneecap - across * .58 + axis * .38, true, true);
+            }));
+            dc.Pop();
+            dc.PushOpacity(.43);
+            dc.DrawGeometry(shade, null, ClosedPath(hollow + lower * 1.5 - shinSide * .7, c =>
+            {
+                c.BezierTo(calf + shinSide * 2.1 - lower * 2, calf + shinSide * 1.35 + lower * 4,
+                    rearAnkle + shinSide * .2, true, true);
+                c.LineTo(rearAnkle - shinSide * 3, true, true);
+                c.LineTo(calf - shinSide * 3, true, true);
             }));
             dc.Pop();
             dc.Pop();
-            DrawBoot(dc, ankle, leg.EndRotation, far);
+            DrawBoot(dc, ankle, leg.EndRotation, Tilt(shin), far);
         }
 
-        private void DrawBoot(DrawingContext dc, Point ankle, double angle, bool far)
+        private static void DrawBoot(DrawingContext dc, Point ankle, double angle, double shinAngle, bool far)
         {
-            DrawPart(dc, far ? farSource : source, BootCel, BootOrigin, ankle, angle);
+            var leather = far ? BackLeather : Leather;
+            var shadow = far ? BackShade : LeatherShade;
             dc.PushTransform(new TranslateTransform(ankle.X, ankle.Y));
             dc.PushTransform(new RotateTransform(angle));
+            dc.PushTransform(new ScaleTransform(BootWidth, 1));
+            dc.DrawGeometry(leather, BootInk, Boot);
             dc.PushClip(Boot);
-            dc.PushOpacityMask(bootTextureMask);
-            dc.PushOpacity(far ? .65 : .88);
-            dc.DrawGeometry(null, BootSeamPen, BootSideSeam);
-            dc.DrawGeometry(null, BootCreasePen, BootCreases);
-            dc.DrawGeometry(null, BootSeamPen, BootCap);
-            dc.DrawGeometry(null, BootWeltPen, BootWelt);
-            dc.PushOpacity(.42 + .40 * Ease(Math.Abs(angle) / 18));
-            dc.DrawGeometry(null, BootTreadPen, BootTread);
+            dc.DrawGeometry(shadow, null, ToeShade);
+            dc.DrawGeometry(Rubber, null, Sole);
             dc.Pop();
             dc.Pop();
             dc.Pop();
+
+            var shaft = new RotateTransform(.84 * shinAngle + .16 * angle);
+            var foot = new RotateTransform(angle);
+            Point back = foot.Transform(new Point(-6 * BootWidth, .25));
+            Point instep = foot.Transform(new Point(4.9 * BootWidth, .42));
+            Point left = shaft.Transform(new Point(-5.05, -6.4));
+            Point right = shaft.Transform(new Point(3.17, -6.4));
+            var upper = ClosedPath(back, c => {
+                c.QuadraticBezierTo(new Point(-5.45,-2.6), left, true, true);
+                c.LineTo(right,false,false);
+                c.QuadraticBezierTo(new Point(3.0,-1.6), instep,true,true);
+                c.QuadraticBezierTo(foot.Transform(new Point(0,2)),back,false,false);
+            });
+            dc.DrawGeometry(leather, BootInk, upper);
+            dc.PushClip(upper);
+            dc.DrawGeometry(shadow, null, ClosedPath(back, c => {
+                c.LineTo(left,true,true);
+                c.LineTo(shaft.Transform(new Point(-3.1,-6.4)),true,true);
+                c.QuadraticBezierTo(new Point(-3.25,-1),foot.Transform(new Point(-2.9,1.0)),true,true);
+            }));
+            dc.Pop();
+            dc.PushTransform(shaft);
+            dc.PushTransform(new ScaleTransform(BootWidth,1));
+            dc.DrawGeometry(leather, BootInk, Cuff);
+            dc.DrawGeometry(Rubber, null, Strap);
+            dc.DrawGeometry(Buckle, null, Tab);
             dc.Pop();
             dc.Pop();
             dc.Pop();
