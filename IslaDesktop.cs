@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.28.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.29.0")]
 
 namespace IslaDesktop
 {
@@ -77,6 +77,7 @@ namespace IslaDesktop
         private Rect dragArea, floorArea, dragHoverBounds = Rect.Empty;
         private bool captured, isDrag, facingLeft, rendering;
         private TimeSpan? lastRendering;
+        private double nextLayerCheck;
         private IntPtr perch;
         private double perchOffset;
         private JumpArc jump, climbFall;
@@ -241,6 +242,7 @@ namespace IslaDesktop
             };
             scheduler.Tick += delegate
             {
+                if (Topmost && IsVisible) DesktopSurfaces.CheckTaskbarOrder(windowHandle);
                 surfaces.ObserveForeground();
                 fittedArea = Rect.Empty;
                 planner.Tick(DateTime.UtcNow);
@@ -278,6 +280,11 @@ namespace IslaDesktop
             var timestamp = ((RenderingEventArgs)e).RenderingTime;
             if (lastRendering == timestamp) return;
             lastRendering = timestamp;
+            if (Topmost && timestamp.TotalSeconds >= nextLayerCheck)
+            {
+                nextLayerCheck = timestamp.TotalSeconds + .06;
+                DesktopSurfaces.CheckTaskbarOrder(windowHandle);
+            }
             if (captured)
             {
                 UpdatePointer();
@@ -857,6 +864,7 @@ namespace IslaDesktop
             standingInput = clock.Elapsed.TotalSeconds;
             floorPreviewRequested = false;
             seatedRest.Input(standingInput);
+            if (mouse && Topmost) nextLayerCheck = 0;
             if (mouse && taskbarPerch) nextPerchCheck = 0;
         }
 
@@ -1940,6 +1948,7 @@ namespace IslaDesktop
             var bar = LayerProbe();
             try
             {
+                pet.Topmost = true;
                 pet.Show();
                 bar.Show();
                 var petHandle = new WindowInteropHelper(pet).Handle;

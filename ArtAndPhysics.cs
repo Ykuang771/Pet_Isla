@@ -347,6 +347,21 @@ namespace IslaDesktop
             return window != IntPtr.Zero && WindowFromPoint(point) == window;
         }
 
+        public static void CheckTaskbarOrder(IntPtr pet)
+        {
+            if (pet == IntPtr.Zero || !IsWindowVisible(pet)) return;
+            // Inspect only windows ahead of the pet. Never rely on a cached Explorer handle.
+            var name = new StringBuilder(96);
+            for (var h = GetWindow(pet, 3); h != IntPtr.Zero; h = GetWindow(h, 3))
+            {
+                if (!IsWindowVisible(h) || GetClassName(h, name, name.Capacity) == 0) continue;
+                string cls = name.ToString();
+                if (cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd") continue;
+                KeepAboveTaskbar(pet, h);
+                return;
+            }
+        }
+
         public static void KeepAboveTaskbar(IntPtr pet, IntPtr taskbar)
         {
             if (pet == IntPtr.Zero || taskbar == IntPtr.Zero || !IsWindowVisible(pet)) return;
