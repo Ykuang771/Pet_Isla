@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.24.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.28.0")]
 
 namespace IslaDesktop
 {
@@ -1131,7 +1131,7 @@ namespace IslaDesktop
                 case Activity.FloorRest:
                     seatedRest.Advance(time, false, false, true);
                     double progress = seatedRest.Recline;
-                    var floorFrame = motion.FloorRestingAt(progress);
+                    var floorFrame = motion.FloorSleepAt(seatedRest);
                     // Keep the room made by earlier cels so a narrowing pose
                     // cannot pull the window back before the next wider cel.
                     var footprint = SillGeometry.SeatFootprint(motion.FloorClearanceAt(progress), displayScale, floorFacingLeft);
@@ -1646,7 +1646,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, toolbar placement below Isla and on the taskbar, function menu, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleeping tuck, return and interrupted wake; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, toolbar placement below Isla and on the taskbar, function menu, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1720,6 +1720,7 @@ namespace IslaDesktop
 
             if (motion.FloorRestingAt(0) != motion.At(Pose.Idle, Pose.Idle, 0) ||
                 motion.FloorRestingAt(.4) == motion.FloorRestingAt(1) ||
+                motion.FloorRestingAt(1) != motion.At(Pose.Lie, Pose.Lie, 0) ||
                 motion.FloorRestBounds.Bottom > 2)
                 throw new InvalidDataException("Floor sleep has a standing start, grounded frames, and a distinct endpoint");
             int floorFrames = SeatArtwork.FrameCount("floor");
@@ -1743,6 +1744,46 @@ namespace IslaDesktop
             for (int i = 181; i <= 300; i++) rest.Advance(i / 60d, false, false, true);
             if (rest.Recline != 0) throw new InvalidDataException("Standing sleep wakes back to standing");
 
+            // Exercise the same public timeline used by all four sleeping routes.
+            foreach (bool onFloor in new[]{false, true})
+            {
+                var sleep = new SeatedRest(new Random(27));
+                if (onFloor) sleep.BeginFloorRest(0);
+                else { sleep.Reset(0); sleep.Preview(0); }
+                bool lowered=false, recovered=false;
+                double priorTuck=0;
+                for(int i=1;i<=60*160;i++)
+                {
+                    double now=i/60d;
+                    if (onFloor) sleep.Advance(now,false,false,true);
+                    else sleep.AdvanceFront(now,false);
+                    if(Math.Abs(sleep.Tuck-priorTuck)>.06)
+                        throw new InvalidDataException("Sleep tuck continuity");
+                    priorTuck=sleep.Tuck;
+                    if(sleep.Tuck==1)
+                    {
+                        var f=onFloor ? motion.FloorSleepAt(sleep) : motion.SeatedAt(Pose.SitFront,sleep);
+                        if(sleep.Recline!=1 || f==null) throw new InvalidDataException("Sleep tuck drawing");
+                        lowered=true;
+                        if(recovered)
+                        {
+                            sleep.Input(now);
+                            for(int j=1;j<=150;j++)
+                            {
+                                if(onFloor) sleep.Advance(now+j/60d,false,false,true);
+                                else sleep.AdvanceFront(now+j/60d,false);
+                                if(sleep.Tuck>priorTuck || (sleep.Recline<1 && sleep.Tuck>0))
+                                    throw new InvalidDataException("Head must lift before wake");
+                                priorTuck=sleep.Tuck;
+                            }
+                            break;
+                        }
+                    }
+                    if(lowered && sleep.Tuck==0 && sleep.Recline==1) recovered=true;
+                }
+                if(!recovered || sleep.Tuck!=0 || sleep.Recline!=0)
+                    throw new InvalidDataException("Sleep gesture must relax and allow wake");
+            }
             var observed = new HashSet<SeatGesture>();
             rest = new SeatedRest(new Random(471));
             rest.Reset(0);

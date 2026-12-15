@@ -41,6 +41,7 @@ namespace IslaDesktop
         private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
         private Rect[] floorClearance;
+        private SleepMotion sleep;
         public Rect FloorRestBounds { get { return floorClearance[floorClearance.Length - 1]; } }
         public Rect WalkingBounds { get; private set; }
 
@@ -183,6 +184,8 @@ namespace IslaDesktop
 
         public DrawingImage SeatedAt(Pose pose, SeatedRest rest)
         {
+            if (rest.Recline == 1)
+                return sleep.At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow);
             if (pose != Pose.Lie && rest.Recline == 0)
                 return seatedIdle[pose].At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
             return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
@@ -208,6 +211,12 @@ namespace IslaDesktop
             return seatedIdle[pose].At(gesture, accent, accentProgress, 1);
         }
 
+        public DrawingImage FloorSleepAt(SeatedRest rest)
+        {
+            return rest.Recline == 1 ? sleep.At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow)
+                : FloorRestingAt(rest.Recline);
+        }
+
         public DrawingImage FloorRestingAt(double progress)
         {
             int step = FloorStep(progress);
@@ -228,6 +237,7 @@ namespace IslaDesktop
                 foreach (var frame in frames)
                     bounds.Union(VisibleBounds(frame));
                 bounds.Union(seatedIdle[pose].Bounds);
+                bounds.Union(sleep.Bounds);
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
             }
@@ -237,6 +247,7 @@ namespace IslaDesktop
             for (int i = 0; i < floorFrames.Length; i++)
             {
                 occupied.Union(VisibleBounds(floorFrames[i]));
+                if (i == floorFrames.Length - 1) occupied.Union(sleep.Bounds);
                 floorClearance[i] = occupied;
                 floorClearance[i].Offset(-AnchorX, -AnchorY);
             }
@@ -293,6 +304,15 @@ namespace IslaDesktop
                 if (clip.Key == "upright-turn" || clip.Key.StartsWith("entry-", StringComparison.Ordinal))
                     for (int i = 0; i < clip.Value.Length; i++)
                         clip.Value[i] = SoftenTransitionInk(clip.Value[i]);
+            // Process both playback directions from the same corrected cels.
+            // Leave the neutral standing and established sleeping drawings untouched.
+            var floor = seated["floor"];
+            for (int i = 1; i < floor.Length - 1; i++)
+                floor[i] = SoftenTransitionInk(floor[i], .72, i >= 9 && i <= 14);
+            foreach (var clip in seated)
+                if (clip.Key.StartsWith("sleep-", StringComparison.Ordinal) || clip.Key == "recline")
+                    for (int i=0; i<clip.Value.Length-1; i++)
+                        clip.Value[i] = SoftenTransitionInk(clip.Value[i], .41);
             art[Pose.Idle] = seated["floor"][0];
             foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
@@ -381,7 +401,7 @@ namespace IslaDesktop
 
         // Reduce heavy silhouette ink in the turn and landing cels without recoloring
         // the interior black trim, pupils, orange piping or existing shadows.
-        private static Sprite SoftenTransitionInk(Sprite cel)
+        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, bool fineInk = false)
         {
             var src = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int w = src.PixelWidth, h = src.PixelHeight;
@@ -404,12 +424,30 @@ namespace IslaDesktop
                     if (xx>=0 && yy>=0 && xx<w && yy<h && data[(yy*w+xx)*4+3]>90) continue;
                     edge = Math.Max(edge, 1 - (u*u+v*v)/14d);
                 }
-                double lift = edge * .54 * (152-light);
+                double lift = edge * correction * (152-light);
+                if (fineInk && y>1 && y<h-2 && x>1 && x<w-2)
+                {
+                    // The hand-supported cels use a finer, much darker pen. Only
+                    // lighten strokes bounded by light skin or silver hair on both
+                    // sides, excluding the eye band and solid uniform bindings.
+                    bool face = x > w*.20 && x < w*.54 && y > h*.20 && y < h*.54;
+                    int horizontal = Math.Min(InkSurround(data,k-8),InkSurround(data,k+8));
+                    int vertical = Math.Min(InkSurround(data,k-8*w),InkSurround(data,k+8*w));
+                    if (!face && Math.Max(horizontal,vertical)>143)
+                        lift = Math.Max(lift, .52*(143-light));
+                }
                 for (int c=0; c<3; c++)
                     dst[k+c]=(byte)Math.Min(data[k+3], Math.Round(data[k+c] + lift*a));
             }
             return new Sprite(BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,dst,w*4),
                 cel.Height,cel.AnchorX,cel.AnchorY);
+        }
+
+        private static int InkSurround(byte[] data, int k)
+        {
+            int blue=data[k], green=data[k+1], red=data[k+2];
+            if (data[k+3]<215 || (red-green<9 && blue-green<5)) return 0;
+            return (red + 2*green + blue)/4;
         }
 
         // Register to the chin and soles. Keep the shoulders, jacket and hands fixed.
@@ -626,6 +664,21 @@ namespace IslaDesktop
                 new DrawingImage[0], new[] { bank.restSequences["idle-SitFront"][2] }));
             bank.seatedIdle.Add(Pose.Sit, new SeatedIdleMotion(Pose.Sit, bank.stills[Pose.Sit],
                 new DrawingImage[0], new[] { bank.restSequences["Blink-Sit"][2] }));
+            bank.sleep = new SleepMotion();
+            bank.stills[Pose.Lie] = bank.sleep.Rest;
+            var floor = bank.restSequences["floor"];
+            floor[floor.Length-1] = bank.sleep.Rest;
+            var recline = bank.restSequences["recline"];
+            for (int i=0; i<16; i++)
+            {
+                var sprite = (ImageDrawing)((DrawingGroup)recline[i].Drawing).Children[1];
+                var rect = sprite.Rect;
+                rect.Offset(10*Ease(i/17.0),0);
+                recline[i] = Drawing((BitmapSource)sprite.ImageSource,rect);
+            }
+            var settle = SleepMotion.Settle();
+            for (int i=16; i<26; i++) recline[i] = settle[(i-16)/2];
+            recline[26] = bank.sleep.Rest;
             bank.RegisterRestBounds();
             return bank;
         }

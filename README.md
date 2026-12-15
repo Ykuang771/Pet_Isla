@@ -2,7 +2,7 @@
 
 Pet_Isla 是以艾拉为主题的独立 Windows 桌面宠物，用 C# 和 WPF 构建。她可以在任务栏或应用窗口上坐下、在窗口间跳跃。站着或坐着时，闲置一段时间后都能躺下。收到鼠标点击或键盘按键后，她会回到入睡前的姿势。
 
-[下载 Windows 版](https://github.com/Ykuang771/Pet_Isla/releases/latest/download/IslaDesktop.exe) · [查看行走预览](docs/Isla-Walk-1.0.24.mp4) · [更新记录](CHANGELOG.md)
+[下载 Windows 版](https://github.com/Ykuang771/Pet_Isla/releases/latest/download/IslaDesktop.exe) · [查看行走预览](docs/Isla-Walk-1.0.24.mp4) · [查看睡眠预览](docs/Isla-Sleep-1.0.28.mp4) · [更新记录](CHANGELOG.md)
 
 双击 `IslaDesktop.exe` 启动。更新前可从托盘退出旧版。首次出现在主屏右下角。桌宠的画面和动画帧已内嵌在 EXE 中。
 

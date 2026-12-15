@@ -12,6 +12,12 @@ namespace IslaDesktop
         public const double PreviewWait = 2.35;
         public double Recline { get; private set; }
         public double Gesture { get; private set; }
+        public double SleepSeconds { get; private set; }
+        public double SleepBlend { get; private set; }
+        public double Tuck { get; private set; }
+        public double HairFollow { get; private set; }
+        private double nextTuck, tuckHold, wakeElapsed, wakeTuck, wakeBlend;
+        private bool liftingHead;
         public double BreathStrength { get; private set; }
         public SeatGesture Accent { get; private set; }
         public double AccentProgress { get; private set; }
@@ -29,6 +35,7 @@ namespace IslaDesktop
         public void Reset(double now)
         {
             Recline = Gesture = velocity = 0;
+            ClearSleep();
             BreathStrength = 1;
             lastInput = lastFrame = now;
             preview = movingDown = false;
@@ -117,6 +124,7 @@ namespace IslaDesktop
                     return;
                 }
             }
+            if (Recline == 1 && AdvanceSleep(dt, drowsy)) return;
             if (movingDown != drowsy)
             {
                 // Change direction at the current exposure when input interrupts a fall.
@@ -146,6 +154,73 @@ namespace IslaDesktop
                     ScheduleAccent(now);
                 }
             }
+        }
+
+        private void ClearSleep()
+        {
+            SleepSeconds = SleepBlend = Tuck = HairFollow = tipSpeed = wakeElapsed = 0;
+            nextTuck = double.PositiveInfinity;
+            liftingHead = false;
+        }
+
+        private static double EaseSleep(double t)
+        {
+            t = Math.Max(0, Math.Min(1, t));
+            return t*t*(3 - 2*t);
+        }
+
+        private void ScheduleTuck()
+        {
+            // A quiet interval followed by a random wait, independent of the breath cycle.
+            nextTuck = SleepSeconds + 6 - 17 * Math.Log(1 - random.NextDouble());
+            tuckHold = 1.4 + 2.4 * random.NextDouble();
+        }
+
+        private double tipSpeed;
+        private void FollowHead(double dt)
+        {
+            // Critically damped sliding contact. Preserve velocity across a wake interruption.
+            const double rate = 16;
+            double error = HairFollow-Tuck;
+            double impulse = tipSpeed+rate*error;
+            double decay = Math.Exp(-rate*dt);
+            HairFollow = Tuck+(error+dt*impulse)*decay;
+            tipSpeed = (tipSpeed-rate*dt*impulse)*decay;
+        }
+
+        private bool AdvanceSleep(double dt, bool drowsy)
+        {
+            if (!drowsy || liftingHead)
+            {
+                if (!liftingHead)
+                {
+                    liftingHead = true;
+                    wakeElapsed = 0;
+                    wakeTuck = Tuck;
+                    wakeBlend = SleepBlend;
+                }
+                wakeElapsed += dt;
+                double duration = .15 + .39 * wakeTuck;
+                double remaining = 1 - EaseSleep(wakeElapsed / duration);
+                Tuck = wakeTuck * remaining;
+                FollowHead(dt);
+                SleepBlend = wakeBlend * remaining;
+                if (wakeElapsed < duration || HairFollow > .04) return true;
+                ClearSleep();
+                return false;
+            }
+            if (SleepSeconds == 0 && double.IsPositiveInfinity(nextTuck)) ScheduleTuck();
+            SleepSeconds += dt;
+            SleepBlend = EaseSleep(SleepSeconds / .55);
+            double time = SleepSeconds - nextTuck;
+            if (time >= 0)
+            {
+                const double lower = .74, lift = .88;
+                Tuck = Math.Min(1,time/lower) * (1 - Math.Max(0,Math.Min(1,(time-lower-tuckHold)/lift)));
+                if (time >= lower + tuckHold + lift) ScheduleTuck();
+            }
+            FollowHead(dt);
+            return true;
         }
 
         private void AdvanceAccent(double now, double dt, bool finishing, bool profile, bool front)
