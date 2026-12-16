@@ -49,11 +49,27 @@ namespace IslaDesktop
         }
 
         public void ClearHeldKeys() { if (model != null) model.Held.Clear(); }
-        public void Mouse(ushort flags) { dirty |= model.Mouse(flags); }
+        private decimal crossing, beforeCrossing;
+        internal decimal? BeforeMilestone(decimal target)
+        {
+            return crossing == target ? beforeCrossing : Total;
+        }
+        private void Record(decimal before, bool accepted)
+        {
+            if (!accepted) return;
+            dirty = true;
+            decimal threshold = decimal.Truncate(Total.Value / Milestones.Step) * Milestones.Step;
+            if (before < threshold)
+            {
+                crossing = threshold;
+                beforeCrossing = before;
+            }
+        }
+        public void Mouse(ushort flags) { Record(Total.Value, model.Mouse(flags)); }
         public void Keyboard(int make, int flags, int key)
         {
             // Raw identity stays in memory solely to suppress auto-repeat.
-            if (key != 255) dirty |= model.Keyboard(make | (key << 16) | ((flags & 6) << 8), (flags & 1) != 0);
+            if (key != 255) Record(Total.Value, model.Keyboard(make | (key << 16) | ((flags & 6) << 8), (flags & 1) != 0));
         }
 
         private void Save()
@@ -110,6 +126,130 @@ namespace IslaDesktop
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
         private static extern int SetWindowStyle(IntPtr window, int index, int style);
 
+        // One overlay inside the existing number cell. It has no desired size or input surface.
+        private sealed class Foil : FrameworkElement
+        {
+            readonly Typeface face = new Typeface(CounterFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            readonly SolidColorBrush ink = new SolidColorBrush();
+            readonly SolidColorBrush rim = new SolidColorBrush();
+            readonly Brush star = new SolidColorBrush(Color.FromRgb(207,135,37));
+            static readonly Geometry diamond = Geometry.Parse("M0,-1 Q.10,-.12 .78,0 Q.10,.12 0,1 Q-.10,.12 -.78,0 Q-.10,-.12 0,-1 Z");
+            FormattedText from, goal;
+
+            double time;
+            static double Ease(double x) { x=Math.Max(0,Math.Min(1,x)); return x*x*(3-2*x); }
+            static Color Mix(Color a, Color b, double f)
+            {
+                return Color.FromRgb((byte)(a.R+(b.R-a.R)*f),(byte)(a.G+(b.G-a.G)*f),(byte)(a.B+(b.B-a.B)*f));
+            }
+            FormattedText Number(decimal n)
+            {
+                return Typeset(n.ToString("N0",CultureInfo.CurrentCulture));
+            }
+            FormattedText Typeset(string value)
+            {
+                return new FormattedText(value,CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight,face,13,ink,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            }
+            internal void Begin(decimal initial,decimal target)
+            {
+                from=Number(initial);
+                goal=initial==target ? from : Number(target);
+            }
+            internal Brush Advance(double seconds)
+            {
+                time=seconds;
+                double f=Ease((seconds-.45)/2.07)*(1-Ease((seconds-4.68)/.76));
+                ink.Color=Mix(Color.FromRgb(55,47,45),Color.FromRgb(154,83,18),f);
+                rim.Color=Mix(Color.FromRgb(215,201,192),Color.FromRgb(222,161,70),f);
+                InvalidateVisual();
+                return rim;
+            }
+            void Spark(DrawingContext d,double x,double y,double t,double radius)
+            {
+                if(t<=0 || t>=1)return;
+                double s=radius*Math.Sin(Math.PI*t);
+                d.PushTransform(new TranslateTransform(x,y));
+                d.PushTransform(new ScaleTransform(s,s));
+                d.DrawGeometry(star,null,diamond);
+                d.Pop(); d.Pop();
+            }
+            protected override void OnRender(DrawingContext d)
+            {
+                if(goal==null || ActualWidth<20)return;
+                double w=ActualWidth,h=ActualHeight,cy=h/2,p=time-Celebration.Pop;
+                double pulse=p<0 ? 0 : Math.Sin(15*p)*Math.Exp(-6*p);
+                double scale=Math.Min(1+.235*pulse,(w-9)/Math.Max(goal.Width,from.Width));
+                double cx=11+Math.Min(goal.Width,w-19)/2;
+                double roll=from==goal ? 0 : Ease((p+.52)/.52);
+                var a=from;
+                var b=goal;
+                d.PushClip(new RectangleGeometry(new Rect(2,1,w-4,h-2)));
+                d.PushTransform(new ScaleTransform(scale,scale,cx,cy));
+                double x=11;
+                if(roll<1)
+                {
+                    d.PushOpacity(1-Ease((roll-.14)/.59));
+                    d.DrawText(a,new Point(x,cy-a.Height/2-17*roll));
+                    d.Pop();
+                }
+                if(roll>0)
+                {
+                    d.PushOpacity(Ease((roll-.27)/.59));
+                    d.DrawText(b,new Point(x,cy-b.Height/2+17*(1-roll)));
+                    d.Pop();
+                }
+                d.Pop();
+                double sweep=(p-.38)/1.16;
+                if(sweep>0 && sweep<1)
+                {
+                    double glint=(w+36)*sweep-18;
+                    var shine=new LinearGradientBrush();
+                    shine.StartPoint=new Point(0,.36);shine.EndPoint=new Point(1,.64);
+                    shine.GradientStops.Add(new GradientStop(Colors.Transparent,0));
+                    shine.GradientStops.Add(new GradientStop(Color.FromArgb(132,255,231,158),.50));
+                    shine.GradientStops.Add(new GradientStop(Colors.Transparent,1));
+                    d.DrawRectangle(shine,null,new Rect(glint-10,1,20,h-2));
+                }
+                d.Pop();
+                Spark(d,6,cy+2,(p+.31)/.77,3.7);
+                Spark(d,w-5,cy-4,(p+.07)/.94,4.5);
+                Spark(d,w-9,cy+4,(p-.22)/.63,2.4);
+                Spark(d,9,cy-6,(p-1.18)/.75,2.7);
+                Spark(d,w-6,cy+1,(p-1.42)/.72,3.5);
+            }
+        }
+        private readonly Foil foil=new Foil { IsHitTestVisible=false,Visibility=Visibility.Hidden };
+        private readonly Brush regularBorder;
+        private bool celebrating;
+        internal void BeginParty(decimal target)
+        {
+            decimal start=displayedTotal ?? target;
+            foil.Begin(start,Math.Max(start,target));
+            celebrating=true;
+            foil.Visibility=Visibility.Visible;
+            label.Opacity=0;
+            AnimateParty(0);
+        }
+        internal void AnimateParty(double elapsed)
+        {
+            frame.BorderBrush=foil.Advance(elapsed);
+            SetOpacity(1);
+        }
+        internal void EndParty(decimal? current)
+        {
+            if(!celebrating)return;
+            celebrating=false;
+            foil.Visibility=Visibility.Hidden;
+            frame.BorderBrush=regularBorder;
+            label.Opacity=1;
+            if(current.HasValue)
+            {
+                displayedTotal=current;
+                label.Text=current.Value.ToString("N0",CultureInfo.CurrentCulture);
+            }
+        }
+
         private readonly TextBlock label = new TextBlock
         {
             FontSize = 13, FontFamily = CounterFont,
@@ -146,6 +286,7 @@ namespace IslaDesktop
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 72 });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             content.Children.Add(label);
+            content.Children.Add(foil);
             menuButton = CreateMenuButton();
             Grid.SetColumn(menuButton, 1);
             content.Children.Add(menuButton);
@@ -166,6 +307,7 @@ namespace IslaDesktop
                 Height = ToolbarHeight,
                 Child = content
             };
+            regularBorder=frame.BorderBrush;
             Content = frame;
             AutomationProperties.SetName(this, "键鼠计数与功能菜单");
             menuButton.Click += delegate

@@ -36,7 +36,7 @@ try {
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
     $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
-        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
     & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" $uniformResource "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$uprightTurn,UprightTurn.png" "/resource:$uprightTurnManifest,UprightTurn.csv" "/resource:$standingInhale,StandingInhale.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
@@ -45,7 +45,7 @@ try {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$PSScriptRoot\art\sleep-hair.png,SleepHair.png" "/resource:$PSScriptRoot\art\sleep-settle.png,SleepSettle.png" "/resource:$fontResources,IslaDesktop.g.resources" $uniformResource @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$PSScriptRoot\art\sleep-hair.png,SleepHair.png" "/resource:$PSScriptRoot\art\sleep-settle.png,SleepSettle.png" "/resource:$fontResources,IslaDesktop.g.resources" $uniformResource @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }

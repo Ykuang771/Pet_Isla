@@ -129,6 +129,15 @@ namespace IslaDesktop
             return index < frames.Length ? frames[index] : stills[pose];
         }
 
+        // Turn while the knees are still bent. The walking pivot bends them again.
+        internal DrawingImage PartyRiseAt(Pose pose, double progress)
+        {
+            if (progress < .64) return SeatEntryAt(pose,1-progress/.96);
+            if (progress < .76) return restSequences["party-rise"][1];
+            if (progress < .90) return restSequences["party-rise"][0];
+            return stills[Pose.Idle];
+        }
+
         public DrawingImage UprightTurnAt(double progress)
         {
             return CelAt(restSequences["upright-turn"], progress);
@@ -371,6 +380,11 @@ namespace IslaDesktop
                         Write(zip, "standing/" + frame, frame == 0 ? idlePixels :
                             StandingBreathPixels(idlePixels, inhalePixels, chest, hair), IdleDensity, standingCrop);
                 }
+                // Bake separate ink corrections so waking and floor sleep stay unchanged.
+                seated["party-rise"] = new[] {
+                    SoftenTransitionInk(floor[1], .65, partyInk:true),
+                    SoftenTransitionInk(floor[2], .65, partyInk:true)
+                };
                 foreach (var clip in seated)
                 {
                     for (int i = 0; i < clip.Value.Length; i++)
@@ -401,7 +415,7 @@ namespace IslaDesktop
 
         // Reduce heavy silhouette ink in the turn and landing cels without recoloring
         // the interior black trim, pupils, orange piping or existing shadows.
-        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, bool fineInk = false)
+        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, bool fineInk = false, bool partyInk = false)
         {
             var src = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int w = src.PixelWidth, h = src.PixelHeight;
@@ -425,6 +439,20 @@ namespace IslaDesktop
                     edge = Math.Max(edge, 1 - (u*u+v*v)/14d);
                 }
                 double lift = edge * correction * (152-light);
+                if (partyInk && !(y>h*.12 && y<h*.26 && x>w*.47 && x<w*.85))
+                {
+                    // Give narrow ink strokes more lift than solid cuffs or the tie.
+                    double surround = 0;
+                    foreach (int step in new[] { 4, 4*w, 4*w+4, 4*w-4 })
+                    {
+                        if (x<4 || x>=w-4 || y<4 || y>=h-4) break;
+                        int l=k-4*step, r=k+4*step;
+                        if (data[l+3]<200 || data[r+3]<200) continue;
+                        surround = Math.Max(surround,Math.Min(data[l+1],data[r+1]));
+                    }
+                    double strength = .13 + .38 * Ease((surround-light-30)/90);
+                    lift = Math.Max(lift,strength*(152-light));
+                }
                 if (fineInk && y>1 && y<h-2 && x>1 && x<w-2)
                 {
                     // The hand-supported cels use a finer, much darker pen. Only
@@ -605,7 +633,7 @@ namespace IslaDesktop
                                 DrawingImage[] frames;
                                 if (!bank.restSequences.TryGetValue(clip, out frames))
                                 {
-                                    frames = new DrawingImage[SeatArtwork.FrameCount(clip)];
+                                    frames = new DrawingImage[clip=="party-rise" ? 2 : SeatArtwork.FrameCount(clip)];
                                     bank.restSequences.Add(clip, frames);
                                 }
                                 frames[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);

@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.29.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.37.0")]
 
 namespace IslaDesktop
 {
@@ -46,6 +46,11 @@ namespace IslaDesktop
         private readonly Random seatRandom = new Random();
         private ActivityInput activityInput;
         private InputCounter inputCounter;
+        private readonly Milestones milestones = new Milestones();
+        private readonly Celebration celebration = new Celebration();
+        private decimal partyCount;
+        private double partyStart;
+        private bool previewParty;
         private InputCountBadge inputBadge;
         private DrawingImage badgeFeetFrame;
         private double badgeFeetCenter;
@@ -61,6 +66,9 @@ namespace IslaDesktop
         private const double SeatGatherSeconds = .10;
         private const double SeatEntrySeconds = .50;
         private const double SeatLoweringSeconds = .26;
+        private const double PartyBrace = .16, PartyRise = .82, PartyTurn = .14;
+        internal const double PartyLead = PartyBrace + PartyRise + PartyTurn;
+        internal const double PartyEnd = PartyLead + Celebration.Duration + SeatRiseSeconds + StandingTurnPhase * UprightTurnSeconds;
         private const double SeatRiseSeconds = .42;
         private const double UprightTurnSeconds = .27;
         private const double StandingTurnPhase = .28;
@@ -103,6 +111,7 @@ namespace IslaDesktop
         public IslaWindow(MotionFrames motion, Planner planner, bool interactive)
         {
             this.motion = motion;
+            celebration.Register(motion);
             this.planner = planner;
             this.interactive = interactive;
             Title = PetName;
@@ -161,6 +170,12 @@ namespace IslaDesktop
             var performances = Add(menu.Items, "待机演出", null);
             Add(performances.DropDownItems, "浮空茶室", delegate { PreviewPerformance(IdlePerformance.Tea); });
             Add(performances.DropDownItems, "纸翼捎信", delegate { PreviewPerformance(IdlePerformance.Letter); });
+            Add(menu.Items, "预览万次礼炮", delegate
+            {
+                if (!IsVisible) Show();
+                RecordInput();
+                if (partyCount == 0) previewParty = true;
+            });
             Add(menu.Items, "预览坐躺动画", PreviewSeatedRest);
             var floorPreview = Add(menu.Items, "预览站立入睡", BeginFloorRest);
             sizeMenu = Add(menu.Items, "角色大小", null);
@@ -206,6 +221,7 @@ namespace IslaDesktop
                     inputBadge = new InputCountBadge(this);
                     inputBadge.MenuRequested += OpenInputMenu;
                     inputCounter.Update();
+                    milestones.Observe(inputCounter.Total);
                 }
             };
             Loaded += delegate
@@ -246,7 +262,7 @@ namespace IslaDesktop
                 surfaces.ObserveForeground();
                 fittedArea = Rect.Empty;
                 planner.Tick(DateTime.UtcNow);
-                if (inputCounter != null) inputCounter.Update();
+                if (inputCounter != null) { inputCounter.Update(); milestones.Observe(inputCounter.Total); }
                 if (plans != null) plans.UpdateClock();
             };
             Closed += delegate
@@ -316,8 +332,38 @@ namespace IslaDesktop
             if (inputBadge != null && inputBadge.IsVisible) inputBadge.Hide();
         }
 
+        private bool badgeParty;
+        private double badgeBeat;
+        private void StartBadgeParty(decimal target, bool seated, bool preview, double now)
+        {
+            if(inputBadge==null)return;
+            if(!inputBadge.IsVisible)
+            {
+                double feet;
+                var bounds=InputBadgeCharacterBounds(out feet);
+                inputBadge.Place(preview ? inputCounter.Total : inputCounter.BeforeMilestone(target),bounds,feet,
+                    surfaces.WorkingArea(root),false,inputToolbarTaskbar);
+            }
+            if(!inputBadge.IsVisible)return;
+            badgeBeat=now+(seated?PartyLead:0);
+            inputBadge.BeginParty(preview ? inputCounter.Total.GetValueOrDefault() : target);
+            badgeParty=true;
+        }
+
         private void UpdateInputBadge(bool hovered, double now, bool usingToolbar = false)
         {
+            if (badgeParty)
+            {
+                if(partyCount!=0 && inputBadge.IsVisible)
+                {
+                    inputBadge.AnimateParty(now-badgeBeat);
+                    if(inputToolbarTaskbar.HasValue) DesktopSurfaces.KeepAboveTaskbar(inputBadge.Handle,perch);
+                    return;
+                }
+                inputBadge.EndParty(inputCounter.Total);
+                badgeParty=false;
+                hoverEnded=double.NaN;
+            }
             if (usingToolbar)
             {
                 hoverEnded = double.NaN;
@@ -370,6 +416,24 @@ namespace IslaDesktop
                     throw new InvalidDataException("Repeated clicks must not restart hover");
                 var position = new Point(badge.Left, badge.Top);
                 var originalText = badge.DisplayedNumber;
+                counter.Mouse(1);
+                badge.BeginParty(800000);
+                foreach(double beat in new[]{0,1.2,2.3,2.52,2.63,3.7,5.5})
+                {
+                    badge.AnimateParty(beat);
+                    badge.UpdateLayout();
+                    if(new Point(badge.Left,badge.Top)!=position || !badge.IsVisible || badge.IsActive)
+                        throw new InvalidDataException("Celebration moved or activated the counter");
+                }
+                for (int i=0;i<23;i++)
+                {
+                    counter.Keyboard(30,0,65);
+                    counter.Keyboard(30,1,65);
+                    badge.AnimateParty(5.5+i*.02);
+                }
+                badge.EndParty(counter.Total);
+                originalText=800023m.ToString("N0",System.Globalization.CultureInfo.CurrentCulture);
+                if (badge.DisplayedNumber!=originalText) throw new InvalidDataException("Lost typing during celebration");
                 UpdateInputBadge(false, 10);
                 UpdateInputBadge(false, 10.95, true);
                 UpdateInputBadge(false, 12, true);
@@ -458,7 +522,7 @@ namespace IslaDesktop
             if (frame == null || idleStage.Visibility == Visibility.Visible) return window;
 
             // Standing blinks layer drawings across the full canvas. The standing feet stay fixed.
-            if (activity == Activity.Idle) frame = motion.At(Pose.Idle, Pose.Idle, 0);
+            if (activity == Activity.Idle || partyCount != 0) frame = motion.At(Pose.Idle, Pose.Idle, 0);
             Rect bounds = MotionFrames.VisibleBounds(frame);
             if (badgeFeetFrame != frame)
             {
@@ -842,6 +906,7 @@ namespace IslaDesktop
 
         private void StartReaction(Activity next)
         {
+            partyCount = 0;
             reactionStart = drawnPose;
             activity = next;
             floorPreviewRequested = false;
@@ -1114,10 +1179,99 @@ namespace IslaDesktop
             StartReaction(Activity.Approach);
         }
 
+        internal void VerifyParty(string folder)
+        {
+            string path = System.IO.Path.Combine(folder,"counter","party","stats.json");
+            var seed = new SavedStats();
+            seed.Total.Keyboard = 9989;
+            seed.Total.Left = 9;
+            StatsStore.Save(path,seed);
+            using (var counter = new InputCounter(path))
+            {
+                inputCounter = counter;
+                try
+                {
+                    counter.Update();
+                    milestones.Observe(counter.Total);
+                    counter.Keyboard(30,0,65);
+                    counter.Keyboard(30,0,65);
+                    if (TickParty(0)) throw new InvalidDataException("Early celebration");
+                    counter.Mouse(1);
+                    if (counter.BeforeMilestone(10000)!=9999 || !TickParty(1) || partyCount!=10000 || !TickParty(2.95))
+                        throw new InvalidDataException("Missing party at combined count");
+                    if (TickParty(7.1) || TickParty(8)) throw new InvalidDataException("Repeated party");
+                    previewParty=true;
+                    if (!TickParty(9) || partyCount!=20000 || counter.Total!=10000 || TickParty(16))
+                        throw new InvalidDataException("Preview changed statistics");
+                }
+                finally { inputCounter=null; standingInput=clock.Elapsed.TotalSeconds; }
+            }
+        }
+
+        private bool TickParty(double now)
+        {
+            bool seated = activity == Activity.Sit;
+            if (!seated && activity != Activity.Idle) return false;
+            if (partyCount == 0)
+            {
+                if (captured || inputCounter == null || previewPerformance.HasValue || leaveWalk ||
+                    (seated && (seatedRest.Recline > 0 || seatedRest.Accent != SeatGesture.None))) return false;
+                var total = inputCounter.Total;
+                decimal target = milestones.Take(total);
+                bool preview = target==0 && previewParty;
+                if (preview) target = milestones.Preview(total);
+                if (target == 0) return false;
+                StartBadgeParty(target,seated,preview,now);
+                partyCount=target;
+                previewParty = false;
+                partyStart = now;
+            }
+            if (seated)
+            {
+                CheckPerch(now);
+                if (activity != Activity.Sit) return false;
+            }
+            bool left = seated && seatPose == Pose.SitFront ? mirrorFrontSeat : facingLeft;
+            // Continue the current breathing/blink phase until the first gesture.
+            if (!seated && (now-partyStart < Celebration.Reach || now-partyStart >= Celebration.Return))
+            {
+                if (now-partyStart < Celebration.Duration)
+                {
+                    DrawStandingIdle(now-since);
+                    return true;
+                }
+            }
+            var frame = PartyFrame(motion, celebration, seated ? seatPose : Pose.Idle, now-partyStart, partyCount,left,seatedRest);
+            if (frame == null)
+            {
+                partyCount = 0;
+                standingInput = now;
+                if (seated) seatedRest.Reset(now);
+                return false;
+            }
+            Draw(Pose.Idle,Pose.Idle,1,0,0,frame,left);
+            return true;
+        }
+
+        internal static DrawingImage PartyFrame(MotionFrames bank, Celebration party, Pose pose, double t, decimal count, bool left, SeatedRest rest)
+        {
+            if (pose != Pose.Idle)
+            {
+                if (t >= PartyEnd) return null;
+                if (t < PartyBrace) return bank.SeatBracingAt(pose,rest,Smooth(t/PartyBrace));
+                if (t < PartyLead) return bank.PartyRiseAt(pose,(t-PartyBrace)/(PartyLead-PartyBrace));
+                if (t >= PartyLead+Celebration.Duration)
+                    return bank.PartyRiseAt(pose,(PartyEnd-t)/(PartyEnd-PartyLead-Celebration.Duration));
+                t -= PartyLead;
+            }
+            return t >= Celebration.Duration ? null : party.At(bank,t,count,left);
+        }
+
         private void Tick()
         {
             double time = clock.Elapsed.TotalSeconds, t = time - since;
             if (caption.IsOpen && time >= captionUntil) caption.IsOpen = false;
+            if (TickParty(time)) return;
             switch (activity)
             {
                 case Activity.Drag:
@@ -1641,6 +1795,15 @@ namespace IslaDesktop
                 using (var input = new ActivityInput(HwndSource.FromHwnd(petHandle), delegate { }))
                     if (!input.Registered) throw new InvalidDataException("Background mouse and keyboard activity registration");
                 VerifyTaskbarLayer();
+                var partyTest = new Celebration();
+                if (partyTest.At(motion,0,10000,false)!=motion.StandingAt(0,0) ||
+                    partyTest.At(motion,5.99,10000,false)!=motion.StandingAt(0,0))
+                    throw new InvalidDataException("Celebration must join the original idle cel");
+                var gates = new Milestones();
+                if (gates.Take(null)!=0 || gates.Take(19999)!=0 || gates.Preview(19999)!=20000 ||
+                    gates.Take(20001)!=20000 || gates.Take(20001)!=0 || gates.Take(30000)!=30000 ||
+                    gates.Take(30000)!=0 || new Milestones().Take(30000)!=0)
+                    throw new InvalidDataException("Milestone baseline, crossing and duplicate suppression");
                 VerifyInputCounter(testRoot, pet);
                 pet.VerifyDrag();
                 pet.VerifyJumpSize();
@@ -1654,7 +1817,7 @@ namespace IslaDesktop
                 File.WriteAllText(Path.Combine(testRoot, "touch.txt"), "fixture");
                 if (VoiceClips.Find(testRoot, "touch").Length != 2 || VoiceClips.Find(testRoot, "pat").Length != 0)
                     throw new InvalidDataException("Local recording routing");
-                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleeping tuck, return and interrupted wake; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, toolbar placement below Isla and on the taskbar, function menu, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
+                File.WriteAllText(report, "PASS: drag and direction reversal; " + frames + " registered motion frames; 10k celebration, preview and restart baseline; walk counterstep, fixed limb lengths, joint ranges and cycle continuity; standing breathing, blinking and manual idle scenes; sleeping tuck, return and interrupted wake; reversible seated motion and input filtering; independent live input totals, repeat filtering, persistence, toolbar placement below Isla and on the taskbar, function menu, bidirectional drag tracking, click-independent hover and stable fade; window and taskbar drops; native taskbar Z-order and occlusion; full-size edge landing; off-screen flight; voice routing; jump arc; native controls; planner persistence.");
                 return 0;
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
@@ -1857,6 +2020,7 @@ namespace IslaDesktop
             string path = Path.Combine(folder, "stats.json");
             try
             {
+                pet.VerifyParty(testRoot);
                 var seed = new SavedStats();
                 seed.Total.Keyboard = 795500;
                 seed.Total.Left = 4;
@@ -1926,7 +2090,7 @@ namespace IslaDesktop
                     actualBounds.IntersectsWith(new Rect(badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight)))
                     throw new InvalidDataException(string.Format("Native input badge display: pet {0}, feet {1}, badge ({2}, {3}, {4}, {5}), visible {6}, active {7}, work area {8}", actualBounds, feetCenter, badgeWindow.Left, badgeWindow.Top, badgeWindow.ActualWidth, badgeWindow.ActualHeight, badgeWindow.IsVisible, badgeWindow.IsActive, SystemParameters.WorkArea));
                 var seed = new SavedStats();
-                seed.Total.Keyboard = 795511;
+                seed.Total.Keyboard = 799999;
                 StatsStore.Save(path, seed);
                 using (var counter = new InputCounter(path))
                 {
