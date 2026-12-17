@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.37.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.38.0")]
 
 namespace IslaDesktop
 {
@@ -191,6 +191,12 @@ namespace IslaDesktop
                 UpdateTopmost();
                 planner.Save();
             });
+            var startup = Add(menu.Items, "开机自启", null);
+            startup.Click += delegate
+            {
+                try { LoginStartup.Set(!LoginStartup.Enabled); }
+                catch (Exception error) { MessageBox.Show(error.Message, "无法更改开机自启"); }
+            };
             visibility = Add(menu.Items, "隐藏艾拉", ToggleVisibility);
             Add(menu.Items, "回到主屏右下角", GoHome);
             Add(menu.Items, "退出", Close);
@@ -201,6 +207,8 @@ namespace IslaDesktop
                 foregroundStatus.Text = foreground.Length == 0 ? "前台窗口：未识别" : "前台窗口：" + foreground;
                 sound.Checked = planner.Data.Voice;
                 pin.Checked = planner.Data.AlwaysOnTop;
+                try { startup.Checked = LoginStartup.Enabled; startup.Enabled = true; }
+                catch (Exception) { startup.Checked = startup.Enabled = false; }
                 visibility.Text = IsVisible ? "隐藏艾拉" : "显示艾拉";
                 floorPreview.Enabled = activity == Activity.Idle || activity == Activity.FloorRest;
                 foreach (Forms.ToolStripMenuItem option in sizeMenu.DropDownItems) option.Checked = (int)option.Tag == planner.Data.SizePercent;
@@ -1715,12 +1723,43 @@ namespace IslaDesktop
         }
     }
 
+    internal static class LoginStartup
+    {
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string Name = "IslaDesktop";
+        private static string Command { get { return "\"" + typeof(Program).Assembly.Location + "\""; } }
+
+        internal static bool Enabled
+        {
+            get
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey))
+                    return key != null && string.Equals(key.GetValue(Name) as string, Command, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        internal static void Set(bool enabled)
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (enabled) key.SetValue(Name, Command, Microsoft.Win32.RegistryValueKind.String);
+                else if (Enabled) key.DeleteValue(Name, false);
+            }
+            if (Enabled != enabled) throw new IOException("请检查 Windows 启动应用设置。");
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
         private static int Main(string[] args)
         {
             if (args.Length == 2 && args[0] == "--self-test") return SelfTest(args[1]);
+            if (args.Length == 1 && (args[0] == "--enable-startup" || args[0] == "--disable-startup"))
+            {
+                try { LoginStartup.Set(args[0] == "--enable-startup"); return 0; }
+                catch (Exception) { return 1; }
+            }
             if (args.Length == 2 && args[0] == "--bake-motion")
             {
                 try { MotionFrames.Bake(args[1]); return 0; }
