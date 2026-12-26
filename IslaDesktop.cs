@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.38.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.39.0")]
 
 namespace IslaDesktop
 {
@@ -61,8 +61,9 @@ namespace IslaDesktop
         private Activity activity;
         private bool enterWalk, leaveWalk;
         private double recoveryTurnStart;
-        private double since, nextPerchCheck, captionUntil, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength;
-        private const double WalkSpeed = 62;
+        private double since, nextPerchCheck, captionUntil, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength, dragFacingAccum;
+        private const double WalkSpeed = 68;
+        private const double DragWalkSpeedCap = 96;
         private const double SeatGatherSeconds = .10;
         private const double SeatEntrySeconds = .50;
         private const double SeatLoweringSeconds = .26;
@@ -643,6 +644,7 @@ namespace IslaDesktop
         {
             captured = true;
             isDrag = false;
+            dragFacingAccum = 0;
             lastCursor = press = point;
             dragTarget = pressRoot = root;
             lastDragFrame = clock.Elapsed.TotalSeconds;
@@ -670,7 +672,23 @@ namespace IslaDesktop
             bool starting = !isDrag;
             isDrag = true;
             var delta = cursor - lastCursor;
-            if (Math.Abs(delta.X) >= 1) facingLeft = delta.X < 0;
+            if (starting)
+            {
+                if (Math.Abs(change.X) >= 2) facingLeft = change.X < 0;
+                dragFacingAccum = 0;
+            }
+            else if (Math.Abs(delta.X) > 0)
+            {
+                // Require ~5px intentional horizontal movement before flipping direction,
+                // preventing 1px mouse tremor from flipping Isla back and forth during slow drags.
+                if ((delta.X < 0) != (dragFacingAccum < 0)) dragFacingAccum = delta.X;
+                else dragFacingAccum += delta.X;
+                if (Math.Abs(dragFacingAccum) >= 5)
+                {
+                    facingLeft = dragFacingAccum < 0;
+                    dragFacingAccum = 0;
+                }
+            }
             if (!dragArea.Contains(cursor)) dragArea = surfaces.WorkingArea(cursor);
             dragTarget = Clamp(pressRoot + change, dragArea);
             lastCursor = cursor;
@@ -693,20 +711,13 @@ namespace IslaDesktop
             double elapsed = Limit(now - lastDragFrame, 0, .04);
             lastDragFrame = now;
             var delta = dragTarget - root;
-            var placed = snap || delta.Length < .65 ? dragTarget :
-                root + delta * (1 - Math.Exp(-elapsed / .014));
+            var placed = snap || delta.Length < .25 ? dragTarget :
+                root + delta * (1 - Math.Exp(-elapsed / .018));
             double distance = (placed - root).Length;
             if (distance > 0)
             {
-                if (now - lastTravel > .16)
-                {
-                    enterWalk = false;
-                    since = now;
-                    walkDistance = 0;
-                    reactionStart = drawnPose;
-                }
-                // A late compositor tick must not skip the contact or passing pose.
-                walkDistance += Math.Min(distance / SizeScale, Math.Min(elapsed, 1.0 / 45) * WalkSpeed);
+                // Never reset walkDistance mid-drag on slow pauses; advance monotonically with travel.
+                walkDistance += Math.Min(distance / SizeScale, Math.Min(elapsed, 1.0 / 30) * DragWalkSpeedCap);
                 lastTravel = now;
                 Place(placed);
             }
@@ -1358,10 +1369,8 @@ namespace IslaDesktop
             Place(seatOrigin + (seatTarget - seatOrigin) * Smooth(elapsed / (gather + SeatLoweringSeconds)));
             if (elapsed < gather)
             {
-                var frame = seatWalkStrength > 0
-                    ? motion.WalkingAt(seatWalkPhase, seatWalkStrength * (1 - Smooth(elapsed / gather)))
-                    : seatStartFrame;
-                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, frame);
+                double turn = StandingTurnPhase * (1 - Smooth(elapsed / gather));
+                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.UprightTurnAt(turn));
                 return;
             }
             seatEntryProgress = Limit((elapsed - gather) / (SeatEntrySeconds - SeatGatherSeconds), 0, 1);
@@ -1409,7 +1418,7 @@ namespace IslaDesktop
                 return;
             }
 
-            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(0, 0), riseLeft);
+            Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.UprightTurnAt(0), riseLeft);
             drawnWalkPhase = drawnWalkStrength = 0;
             riseStartFrame = null;
             BeginUprightTurn(riseLeft);
@@ -1433,41 +1442,31 @@ namespace IslaDesktop
         private void DrawWalk(double cycles, double time, double stoppedFor)
         {
             drawnWalkPhase = cycles;
-            if (enterWalk && time < .056)
-            {
-                drawnWalkStrength = 0;
-                Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.UprightTurnAt(.25 * (1 - Smooth(time / .056))));
-                return;
-            }
-            drawnWalkStrength = WalkStrength(time - (enterWalk ? .056 : 0), stoppedFor);
+            drawnWalkStrength = WalkStrength(time, stoppedFor);
             Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.WalkingAt(cycles, drawnWalkStrength));
         }
 
         private static double WalkStrength(double time, double stoppedFor)
         {
-            return Smooth(time / .094) * (1 - Smooth((stoppedFor - .04) / .12));
+            // Keep walk active cleanly during slow drags instead of decaying back to standing on micro-pauses.
+            return Smooth(time / .08);
         }
 
         private void DrawStandingIdle(double time)
         {
-            if (leaveWalk && time < .12 && walkRecoveryStrength > 0)
+            if (leaveWalk && time < .14 && walkRecoveryStrength > 0)
             {
-                // Let the swing foot finish its arc as speed falls instead of retracting
-                // both legs at a frozen phase.
-                double coast = time * (1 - time / .24) * walkRecoveryStrength * WalkSpeed;
-                var walk = motion.WalkingAt((walkDistance + coast) / WalkCycle.CycleDistance,
-                    walkRecoveryStrength * (1 - Smooth(time / .12)));
+                // Finish the current half-step smoothly into the nearest legs-together Passing pose (0.0 or 0.5)
+                // before settling into standing-idle-v9.
+                double startCycles = walkDistance / WalkCycle.CycleDistance;
+                double frac = startCycles - Math.Floor(startCycles);
+                double targetFrac = frac <= .5 ? .5 : 1.0;
+                double remaining = targetFrac - frac;
+                if (remaining > .38) remaining = 0;
+                double u = Smooth(time / .14);
+                var walk = motion.WalkingAt(startCycles + remaining * u, walkRecoveryStrength * (1 - u));
                 Draw(Pose.Contact, Pose.Contact, 1, 0, 0, walk);
                 return;
-            }
-            if (leaveWalk && time < .20)
-            {
-                double turn = walkRecoveryStrength > 0 ? (time - .12) / .08 : time / .10;
-                if (turn < 1)
-                {
-                    Draw(Pose.Contact, Pose.Contact, 1, 0, 0, motion.UprightTurnAt(recoveryTurnStart + (.25 - recoveryTurnStart) * Smooth(turn)));
-                    return;
-                }
             }
             leaveWalk = false;
             if (time < .20)

@@ -64,31 +64,74 @@ namespace IslaDesktop
             int stride = source.PixelWidth * 4;
             var pixels = new byte[stride * source.PixelHeight];
             source.CopyPixels(pixels, stride, 0);
-            for (int i = 0; i < pixels.Length; i += 4)
-            {
-                if (pixels[i + 3] < 12) continue;
-                int blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
-                double cool = ToneRamp((blue - red + 9) / 9.0) * ToneRamp((17 - (red - green)) / 9.0);
-                double midtone = cool * ToneRamp((green - 88) / 48.0);
-                double hair = ToneRamp((blue - green - separation + 4) / 8.0);
-                double fabric = 1 - hair;
-                double lift = midtone * (1 - ToneRamp((green - 218) / 34.0));
-
-                double fabricLight = (red + green + blue) / 3.0 + clothLift;
-                fabricLight -= .48 * Math.Max(0, fabricLight - 219);
-                double hairLight = hairLift * lift;
-                double fabricAmount = .70 * midtone * fabric;
-                double hairAmount = .76 * midtone * hair;
-                pixels[i] = ToneChannel(blue, hairLight * hair + fabricAmount * (fabricLight + 4 - blue) +
-                    hairAmount * -Math.Max(0, blue - green - 13));
-                pixels[i + 1] = ToneChannel(green, hairLight * hair + fabricAmount * (fabricLight - green));
-                pixels[i + 2] = ToneChannel(red, hairLight * hair + fabricAmount * (fabricLight - 2 - red) +
-                    hairAmount * -Math.Max(0, red - green - 3));
-            }
+            ApplyRestPalettePixels(pixels, false, hairLift, clothLift);
             var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
                 PixelFormats.Bgra32, null, pixels, stride);
             matched.Freeze();
             return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
+        }
+
+        public static void ApplyRestPalettePixels(byte[] pixels, bool premultiplied, double hairLift, double clothLift, double skinLift = 0.0)
+        {
+            double extraCloth = (clothLift + 3.0) * 0.72;
+            double extraHair = (hairLift - 1.0) * 0.75;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int alpha = pixels[i + 3];
+                if (alpha < 12) continue;
+                double blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
+                if (premultiplied && alpha < 255)
+                {
+                    double inv = 255.0 / alpha;
+                    blue = Math.Min(255.0, blue * inv);
+                    green = Math.Min(255.0, green * inv);
+                    red = Math.Min(255.0, red * inv);
+                }
+                double lum = (red + green + blue) / 3.0;
+                double br = blue - red;
+                double rg = red - green;
+
+                double cool = ToneRamp((br + 4.5) / 6.5) * ToneRamp((15.0 - rg) / 7.0);
+                double lightRegion = ToneRamp((green - 96.0) / 38.0);
+                double mask = cool * lightRegion;
+
+                double skinM = ToneRamp((red - 170.0) / 22.0) * ToneRamp((green - 138.0) / 22.0) *
+                    ToneRamp((blue - 120.0) / 22.0) * ToneRamp((rg - 8.0) / 8.0) *
+                    ToneRamp((52.0 - rg) / 12.0) * ToneRamp((72.0 - (red - blue)) / 15.0);
+
+                if (mask <= 0.0001 && skinM <= 0.0001) continue;
+
+                double hair = ToneRamp((br - 3.6) / 5.0);
+                double fabric = 1.0 - hair;
+
+                double fabLift = 52.0 * ToneRamp((lum - 100.0) / 45.0) * (1.0 - 0.68 * ToneRamp((lum - 188.0) / 48.0));
+                double fabLum = Math.Min(252.0, lum + fabLift + extraCloth);
+                double fabR = fabLum - 1.0;
+                double fabG = fabLum - 0.8;
+                double fabB = Math.Min(255.0, fabLum + 2.4);
+
+                double hairLiftCurve = 15.0 * ToneRamp((lum - 110.0) / 48.0) * (1.0 - 0.42 * ToneRamp((lum - 208.0) / 44.0));
+                double hairLum = Math.Min(248.0, lum + hairLiftCurve + extraHair);
+                double hairR = hairLum - 3.5;
+                double hairG = hairLum - 6.0;
+                double hairB = Math.Min(255.0, hairLum + 12.5);
+
+                double fabW = 0.94 * mask * fabric;
+                double hairW = 0.90 * mask * hair;
+                double skinBoost = (6.5 + skinLift) * skinM * (1.0 - 0.65 * ToneRamp((lum - 218.0) / 32.0));
+
+                double nb = Math.Max(0, Math.Min(255, blue + fabW * (fabB - blue) + hairW * (hairB - blue) + skinBoost * 1.00));
+                double ng = Math.Max(0, Math.Min(255, green + fabW * (fabG - green) + hairW * (hairG - green) + skinBoost * 1.05));
+                double nr = Math.Max(0, Math.Min(255, red + fabW * (fabR - red) + hairW * (hairR - red) + skinBoost * 0.95));
+                if (premultiplied && alpha < 255)
+                {
+                    double scale = alpha / 255.0;
+                    nb *= scale; ng *= scale; nr *= scale;
+                }
+                pixels[i] = (byte)Math.Round(nb);
+                pixels[i + 1] = (byte)Math.Round(ng);
+                pixels[i + 2] = (byte)Math.Round(nr);
+            }
         }
 
         private static byte ToneChannel(int value, double offset)
@@ -102,43 +145,6 @@ namespace IslaDesktop
             return t * t * (3 - 2 * t);
         }
 
-        private static Sprite MatchWalkPalette(Sprite sprite)
-        {
-            var source = new FormatConvertedBitmap(sprite.Image, PixelFormats.Bgra32, null, 0);
-            int stride = source.PixelWidth * 4;
-            var pixels = new byte[stride * source.PixelHeight];
-            source.CopyPixels(pixels, stride, 0);
-            double scale = sprite.Height / source.PixelHeight;
-            double left = MotionFrames.AnchorX - sprite.AnchorX * sprite.Width;
-            double top = MotionFrames.AnchorY - sprite.AnchorY * sprite.Height;
-            for (int y = 0; y < source.PixelHeight; y++)
-            for (int x = 0; x < source.PixelWidth; x++)
-            {
-                int at = y * stride + x * 4;
-                if (pixels[at + 3] == 0) continue;
-                int b = pixels[at], g = pixels[at + 1], r = pixels[at + 2];
-                double px = left + x * scale, py = top + y * scale;
-                double hairArea = Math.Max(ToneRamp((56 - py) / 4), ToneRamp((83 - px) / 6) * ToneRamp((107 - py) / 8));
-                double hair = hairArea * ToneRamp((b - r - 3) / 10.0) *
-                    ToneRamp((b - g - 3) / 10.0) * ToneRamp((r - 82) / 52.0);
-                double cloth = (1 - hairArea) * ToneRamp((16 - Math.Abs(r - g)) / 10.0) *
-                    ToneRamp((b - r + 1) / 9.0) * ToneRamp((r - 122) / 55.0);
-                // Bring the pale walking highlights back to the standing skin palette.
-                // The warm-color mask leaves the red iris and orange piping intact.
-                double skin = ToneRamp((r - 154) / 30.0) * ToneRamp((r - b - 13) / 18.0) *
-                    ToneRamp((g - b - 3) / 7.0) * ToneRamp((54 - (g - b)) / 14.0) *
-                    ToneRamp((59 - (r - g)) / 21.0);
-                double light = ToneRamp((g - 171) / 48.0);
-                pixels[at] = ToneChannel(b, -7 * hair - 6 * cloth - (2 + 17 * light) * skin);
-                pixels[at + 1] = ToneChannel(g, -4 * hair - 7 * cloth - (1 + 15 * light) * skin);
-                pixels[at + 2] = ToneChannel(r, -4 * hair - 5 * cloth - (1 + 7 * light) * skin);
-            }
-            var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
-                PixelFormats.Bgra32, null, pixels, stride);
-            matched.Freeze();
-            return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
-        }
-
         public static Dictionary<Pose, Sprite> Load()
         {
             var art = new Dictionary<Pose, Sprite>();
@@ -147,12 +153,9 @@ namespace IslaDesktop
             var poses = Resource("Poses.png");
             var extra = Resource("Extra.png");
             var finish = Resource("Finish.png");
-            var walk = Resource("WalkRedraw.png");
-            // Coordinates relative to each cell of the walk atlas. All eight frames share this support line.
-            var gaitOrigin = new Point(225, 431);
+            var walkFrames = WalkCycle.LoadFrames();
             for (int i = 0; i < MotionFrames.Walk.Length; i++)
-                art.Add(MotionFrames.Walk[i], MatchWalkPalette(Cut(walk, Cell(walk, 4, 2, i % 4, i / 4),
-                    154, .5, 1, gaitOrigin)));
+                art.Add(MotionFrames.Walk[i], walkFrames[(i * walkFrames.Length) / MotionFrames.Walk.Length]);
             art.Add(Pose.Crouch, Cut(poses, Cell(poses, 3, 3, 1, 1), 117, .50, 1));
             art.Add(Pose.Air, Cut(poses, new Int32Rect(836, 410, 418, 385), 103, .60, .98));
             art.Add(Pose.Climb, Cut(poses, Cell(poses, 3, 3, 0, 2), 154, .96, 1));
@@ -168,12 +171,6 @@ namespace IslaDesktop
             art.Add(Pose.Biscuit, Cut(finish, Cell(finish, 3, 2, 1, 1), 154, .55, 1));
             art.Add(Pose.Sip, Cut(finish, Cell(finish, 3, 2, 2, 1), 154, .55, 1));
             return art;
-        }
-
-        public static Sprite LoadWalkingUniform()
-        {
-            var uniform = Resource("WalkUniform.png");
-            return Cut(uniform, new Int32Rect(0, 0, uniform.PixelWidth, uniform.PixelHeight), 55.0, 0, 0);
         }
 
         private static BitmapSource Resource(string name)

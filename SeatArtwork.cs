@@ -28,7 +28,8 @@ namespace IslaDesktop
                 case "hair-SitFront": return 32;
                 case "hair-Sit": case "hair-SitSide": return 88;
                 case "sleep-Sit": case "sleep-SitFront": case "sleep-SitSide": return 22;
-                case "entry-Sit": case "entry-SitFront": case "entry-SitSide": case "upright-turn": return 9;
+                case "entry-Sit": case "entry-SitFront": case "entry-SitSide": return 9;
+                case "upright-turn": return 4;
                 case "recline": return 27;
                 case "floor": return 19;
                 case "Kick-Sit": case "Kick-SitSide": return 14;
@@ -45,10 +46,28 @@ namespace IslaDesktop
             foreach (string name in ClipNames) result.Add(name, new Sprite[FrameCount(name)]);
             LoadAtlas(result, "SeatCels.png", "SeatCels.csv");
             LoadAtlas(result, "SeatEntry.png", "SeatEntry.csv");
-            LoadAtlas(result, "UprightTurn.png", "UprightTurn.csv");
+            LoadTurnSheet(result["upright-turn"]);
             foreach (var clip in result)
                 if (Array.IndexOf(clip.Value, null) >= 0) throw new InvalidDataException("Missing seated cel: " + clip.Key);
             return result;
+        }
+
+        private static void LoadTurnSheet(Sprite[] target)
+        {
+            BitmapSource sheet;
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("TurnToWalk.png"))
+                sheet = BitmapFrame.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            const int cw = 400, ch = 600;
+            const double anchorX = 200.0 / cw, anchorY = 560.0 / ch, logicalHeight = ch / 3.0;
+            // TurnToWalk.png columns 0..3 go from 3/4 standing -> 90deg side profile;
+            // UprightTurn plays 0 (90deg side) -> 3 (3/4 standing).
+            for (int i = 0; i < target.Length; i++)
+            {
+                int col = target.Length - 1 - i;
+                var crop = new CroppedBitmap(sheet, new Int32Rect(col * cw, 0, cw, ch));
+                crop.Freeze();
+                target[i] = new Sprite(crop, logicalHeight, anchorX, anchorY);
+            }
         }
 
         private static void LoadAtlas(Dictionary<string, Sprite[]> result, string imageResource, string manifestResource)

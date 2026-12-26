@@ -19,20 +19,15 @@ namespace IslaDesktop
             Pose.ContactFar, Pose.RecoilFar, Pose.PassingFar, Pose.ReachFar };
         public static readonly Pose[] SeatPoses = { Pose.Sit, Pose.SitFront, Pose.SitSide };
         private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
-        private const int WalkFrames = 120;
-        // Only the secondary motion uses a reduced phase grid during acceleration.
-        private const int RampPhases = 32, RampLevels = 8;
-        private readonly BitmapSource[] rampHair = new BitmapSource[RampFrameCount];
-        private const int RampFrameCount = (RampLevels - 1) * RampPhases;
+        private const int WalkFrames = WalkCycle.FrameCount;
+        private const int WalkIntroSteps = 2;
         private const int StandingFrames = 120;
         private const double StandingPeriod = 4, StandingEyeBoundary = 52;
         private const double NearEyeX = 89.88, NearEyeY = 46.3, FarEyeX = 98.68, FarEyeY = 46.0;
         private readonly DrawingImage[] standing = new DrawingImage[StandingFrames];
         private readonly DrawingImage[,] standingBlinks = new DrawingImage[StandingFrames, Steps];
-        private readonly BitmapSource[] walkHair = new BitmapSource[RampPhases];
+        private readonly DrawingImage[] walkIntro = new DrawingImage[WalkIntroSteps];
         private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
-        private BitmapSource neutralHair;
-        private WalkCycle walkCycle;
         private readonly Dictionary<Pose, SeatedIdleMotion> seatedIdle = new Dictionary<Pose, SeatedIdleMotion>();
         private DrawingImage walkNeutral;
         private readonly Dictionary<string, DrawingImage[]> transitions = new Dictionary<string, DrawingImage[]>();
@@ -40,6 +35,8 @@ namespace IslaDesktop
         private readonly Dictionary<string, DrawingImage[]> restSequences = new Dictionary<string, DrawingImage[]>();
         private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
+        private DrawingImage[] reclineTail;
+        private DrawingImage[] floorPlay;
         private Rect[] floorClearance;
         private SleepMotion sleep;
         public Rect FloorRestBounds { get { return floorClearance[floorClearance.Length - 1]; } }
@@ -84,19 +81,15 @@ namespace IslaDesktop
 
         private void ValidateWalkDrawings()
         {
-            WalkCycle.Validate();
-            if (walkHair.Any(frame => frame == null) || rampHair.Any(frame => frame == null)) throw new InvalidDataException("Missing acceleration frame");
+            WalkCycle.Validate(walking);
+            if (walkIntro.Any(frame => frame == null)) throw new InvalidDataException("Missing walk intro frame");
             if (walkNeutral == null) throw new InvalidDataException("Missing neutral walk drawing");
-            for (int frame = 0; frame < WalkFrames; frame++)
-                if (walking[frame] == null)
-                    throw new InvalidDataException("Missing walk drawing " + frame);
             for (int i = 0; i < Walk.Length; i++)
             {
                 var pose = Walk[i];
                 var bounds = VisibleBounds(stills[pose]);
-                if (Math.Abs(bounds.Top - (AnchorY - 154)) > 2 || Math.Abs(bounds.Bottom - AnchorY) > 2)
+                if (Math.Abs(bounds.Bottom - AnchorY) > 3.5 || bounds.Height < 135)
                     throw new InvalidDataException("Unregistered walk drawing " + pose);
-
             }
             foreach (var from in stills.Keys)
             foreach (var to in stills.Keys)
@@ -115,11 +108,14 @@ namespace IslaDesktop
             double phase = cycles - Math.Floor(cycles);
             int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
             if (strength >= 1) return walking[frame];
-            int level = (int)Math.Round(strength * RampLevels);
-            int sample = (int)Math.Round(phase * RampPhases) % RampPhases;
-            var hair = level == 0 ? neutralHair : level == RampLevels ? walkHair[sample]
-                : rampHair[(level - 1) * RampPhases + sample];
-            return walkCycle.Draw(phase, strength, hair);
+            // Only use the hair-ease intro cels when phase is genuinely near neutral/passing;
+            // never snap mid-stride legs back to standing!
+            if (phase < .06 || phase > .94)
+            {
+                int idx = Math.Max(0, Math.Min(WalkIntroSteps - 1, (int)Math.Floor(strength * WalkIntroSteps)));
+                return walkIntro[idx];
+            }
+            return walking[frame];
         }
 
         public DrawingImage SeatEntryAt(Pose pose, double progress)
@@ -134,13 +130,13 @@ namespace IslaDesktop
         {
             if (progress < .64) return SeatEntryAt(pose,1-progress/.96);
             if (progress < .76) return restSequences["party-rise"][1];
-            if (progress < .90) return restSequences["party-rise"][0];
-            return stills[Pose.Idle];
+            return restSequences["party-rise"][0];
         }
 
         public DrawingImage UprightTurnAt(double progress)
         {
-            return CelAt(restSequences["upright-turn"], progress);
+            double normalized = Math.Max(0, Math.Min(1, progress / .28));
+            return CelAt(restSequences["upright-turn"], normalized);
         }
 
         public DrawingImage At(Pose a, Pose b, double t)
@@ -229,7 +225,9 @@ namespace IslaDesktop
         public DrawingImage FloorRestingAt(double progress)
         {
             int step = FloorStep(progress);
-            return step == 0 ? stills[Pose.Idle] : restSequences["floor"][step];
+            if (step == 0) return stills[Pose.Idle];
+            if (step >= floorPlay.Length - 1) return stills[Pose.Lie];
+            return floorPlay[step];
         }
 
         public Rect FloorClearanceAt(double progress) { return floorClearance[FloorStep(progress)]; }
@@ -238,19 +236,24 @@ namespace IslaDesktop
 
         private void RegisterRestBounds()
         {
+            var sr = restSequences["seat-recline"];
             foreach (var pose in SeatPoses)
             {
                 var bounds = VisibleBounds(stills[pose]);
-                var frames = new[] { stills[pose] }.Concat(restSequences["sleep-" + pose]).Concat(restSequences["recline"]);
-                reclines.Add(pose, frames.ToArray());
-                foreach (var frame in frames)
+                int start = pose == Pose.SitFront ? 20 : pose == Pose.SitSide ? 40 : 0;
+                var seq = new DrawingImage[22];
+                seq[0] = stills[pose];
+                for (int k = 0; k < 20; k++) seq[k + 1] = sr[start + k];
+                seq[21] = sleep.Rest;
+                reclines.Add(pose, seq);
+                foreach (var frame in seq)
                     bounds.Union(VisibleBounds(frame));
                 bounds.Union(seatedIdle[pose].Bounds);
                 bounds.Union(sleep.Bounds);
                 bounds.Offset(-AnchorX, -AnchorY);
                 restBounds.Add(pose, bounds);
             }
-            var floorFrames = restSequences["floor"];
+            var floorFrames = floorPlay;
             floorClearance = new Rect[floorFrames.Length];
             var occupied = VisibleBounds(stills[Pose.Idle]);
             for (int i = 0; i < floorFrames.Length; i++)
@@ -288,9 +291,10 @@ namespace IslaDesktop
             var art = Art.Load();
             var seated = SeatArtwork.Load();
             foreach (var pose in art.Keys.ToArray())
-                if (Array.IndexOf(Walk, pose) < 0) art[pose] = Art.MatchHair(art[pose], 5);
+                if (Array.IndexOf(Walk, pose) < 0) art[pose] = Art.MatchRestPalette(art[pose], 1, -3, 11);
             foreach (var clip in seated)
             {
+                if (clip.Key == "upright-turn") continue;
                 for (int i = 0; i < clip.Value.Length; i++)
                     clip.Value[i] = clip.Key == "floor" ? SeatArtwork.MatchFloorPalette(clip.Value[i], i) :
                         Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
@@ -306,61 +310,46 @@ namespace IslaDesktop
             seated["floor"][0] = UprightProportions(originalIdle, 1, 91, 55);
             seated["floor"][1] = UprightProportions(seated["floor"][1], .65, 96, 60);
             seated["floor"][2] = UprightProportions(seated["floor"][2], .32, 98, 70);
-            var turn = seated["upright-turn"];
-            for (int i = 0; i < turn.Length; i++)
-                turn[i] = UprightProportions(turn[i], 1, i < 4 ? 93 : i == 4 ? 91 : 89, 55, i);
             foreach (var clip in seated)
-                if (clip.Key == "upright-turn" || clip.Key.StartsWith("entry-", StringComparison.Ordinal))
+                if (clip.Key.StartsWith("entry-", StringComparison.Ordinal))
                     for (int i = 0; i < clip.Value.Length; i++)
                         clip.Value[i] = SoftenTransitionInk(clip.Value[i]);
             // Process both playback directions from the same corrected cels.
             // Leave the neutral standing and established sleeping drawings untouched.
             var floor = seated["floor"];
             for (int i = 1; i < floor.Length - 1; i++)
-                floor[i] = SoftenTransitionInk(floor[i], .72, i >= 9 && i <= 14);
+            {
+                double edgeLift = i <= 3 ? .36 : i <= 8 ? .58 : i <= 15 ? .60 : .52;
+                double innerLift = i <= 3 ? .24 : i <= 8 ? .42 : i <= 15 ? .46 : .38;
+                floor[i] = SoftenTransitionInk(floor[i], edgeLift, innerLift);
+            }
             foreach (var clip in seated)
                 if (clip.Key.StartsWith("sleep-", StringComparison.Ordinal) || clip.Key == "recline")
                     for (int i=0; i<clip.Value.Length-1; i++)
-                        clip.Value[i] = SoftenTransitionInk(clip.Value[i], .41);
-            art[Pose.Idle] = seated["floor"][0];
+                        clip.Value[i] = SoftenTransitionInk(clip.Value[i], .12);
+            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("StandingIdle.png"))
+            {
+                var idleImg = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                art[Pose.Idle] = new Sprite(idleImg, 154.0, 0.60809, 1.0);
+            }
             foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
             art.Add(Pose.Lie, seated["recline"].Last());
             var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));
             var reduced = art.ToDictionary(item => item.Key, item => Raster(item.Value, 1));
             var idlePixels = Raster(art[Pose.Idle], IdleDensity);
-            MatchStandingIrises(idlePixels);
             using (var file = File.Create(path))
             using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
             {
                 foreach (var item in art) WriteStill(zip, item.Key, item.Value);
-                var contact = art[Pose.Contact];
-                var cycle = new WalkCycle(contact.Image, SpriteBounds(contact), Art.LoadWalkingUniform());
-                WritePng(zip, "gait/neutral.png", cycle.BakeHair(0, 0), WalkCycle.HairBounds);
-                for (int i = 0; i < RampFrameCount; i++)
-                    WritePng(zip, "ramp/" + i + ".png", cycle.BakeHair(
-                        (i % RampPhases) / (double)RampPhases,
-                        (1 + i / RampPhases) / (double)RampLevels), WalkCycle.HairBounds);
-                for (int frame = 0; frame < RampPhases; frame++)
-                    WritePng(zip, "gait/" + frame + ".png", cycle.BakeHair(frame / (double)RampPhases, 1), WalkCycle.HairBounds);
-                // Flatten the articulated drawings once, so steady walking only swaps one texture.
+                var walkFrames = WalkCycle.LoadFrames();
                 for (int frame = 0; frame < WalkFrames; frame++)
-                {
-                    double phase = frame / (double)WalkFrames;
-                    var drawing = cycle.Draw(phase, 1, cycle.BakeHair(phase, 1));
-                    var bounds = VisibleBounds(drawing);
-                    int x = (int)Math.Floor(bounds.Left) - 1, y = (int)Math.Floor(bounds.Top) - 1;
-                    int width = (int)Math.Ceiling(bounds.Right) + 1 - x;
-                    int height = (int)Math.Ceiling(bounds.Bottom) + 1 - y;
-                    var visual = new DrawingVisual();
-                    RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
-                    using (var dc = visual.RenderOpen())
-                        dc.DrawImage(drawing, new Rect(-x, -y, Width, Height));
-                    var bitmap = new RenderTargetBitmap(width * IdleDensity, height * IdleDensity,
-                        96 * IdleDensity, 96 * IdleDensity, PixelFormats.Pbgra32);
-                    bitmap.Render(visual);
-                    WritePng(zip, "stride/" + frame + ".png", bitmap, new Rect(x, y, width, height));
-                }
+                    WritePng(zip, "stride/" + frame + ".png", walkFrames[frame].Image, SpriteBounds(walkFrames[frame]));
+                // Bake 2 crisp single-cel intro frames (zero double-exposure ghosting!) that softly ease the trailing ponytail
+                // between standing-idle-v9 and walk #00 while keeping every leg/boot contour 100% solid.
+                var walk0Hi = Raster(walkFrames[0], IdleDensity);
+                Write(zip, "walk-intro/0", EaseWalkHair(idlePixels, 1.0, IdleDensity), IdleDensity);
+                Write(zip, "walk-intro/1", EaseWalkHair(walk0Hi, -1.0, IdleDensity), IdleDensity);
                 foreach (var pose in IdleGestures)
                     Write(zip, pose.ToString(), IdleGesture(idlePixels, pose, 1), IdleDensity);
                 Rect standingCrop = SpriteBounds(art[Pose.Idle]);
@@ -368,7 +357,7 @@ namespace IslaDesktop
                 using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("StandingInhale.png"))
                 {
                     var inhale = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                    inhalePixels = Raster(inhale, SpriteBounds(originalIdle), IdleDensity);
+                    inhalePixels = Raster(inhale, SpriteBounds(art[Pose.Idle]), IdleDensity);
                 }
                 standingCrop.Inflate(5, 0);
                 for (int frame = 0; frame < StandingFrames; frame++)
@@ -380,11 +369,48 @@ namespace IslaDesktop
                         Write(zip, "standing/" + frame, frame == 0 ? idlePixels :
                             StandingBreathPixels(idlePixels, inhalePixels, chest, hair), IdleDensity, standingCrop);
                 }
-                // Bake separate ink corrections so waking and floor sleep stay unchanged.
-                seated["party-rise"] = new[] {
-                    SoftenTransitionInk(floor[1], .65, partyInk:true),
-                    SoftenTransitionInk(floor[2], .65, partyInk:true)
-                };
+                // Load the refined party-rise cels so waking and floor sleep stay unchanged.
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("PartyRise.png"))
+                {
+                    var sheet = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    var rise1 = new CroppedBitmap(sheet, new Int32Rect(0, 0, 512, 512));
+                    var rise0 = new CroppedBitmap(sheet, new Int32Rect(512, 0, 512, 512));
+                    rise1.Freeze(); rise0.Freeze();
+                    double idleH = art[Pose.Idle].Height;
+                    seated["party-rise"] = new[] {
+                        Art.MatchRestPalette(new Sprite(rise1, idleH, .5, 1), 1, -3, 11),
+                        Art.MatchRestPalette(new Sprite(rise0, idleH, .5, 1), 1, -3, 11)
+                    };
+                }
+                // Load the 13-frame V9 rigid-registered Stand-to-Lie (floor) sheet.
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("FloorRedraw.png"))
+                {
+                    var sheet = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    const int cw = 440, cellH = 480, cropH = 468;
+                    double[] floorCx = { 85.0, 86.0, 84.667, 85.0, 91.0, 95.0, 100.833, 104.667, 105.667, 105.833, 106.0, 106.333, 106.333 };
+                    for (int k = 0; k < floorCx.Length; k++)
+                    {
+                        var crop = new CroppedBitmap(sheet, new Int32Rect((k % 5) * cw, (k / 5) * cellH, cw, cropH));
+                        crop.Freeze();
+                        var cel = new Sprite(crop, cropH / 3.0, .5, 1.0);
+                        Rect bounds = SpriteBounds(cel);
+                        bounds.Offset(floorCx[k] - AnchorX, 0.3);
+                        WritePng(zip, "seated/floor-redraw/" + k + ".png", cel.Image, bounds);
+                    }
+                }
+                // Load the 60-frame V16 Seat-to-Lie video-stabilized sheet (0..19=Sit, 20..39=SitFront, 40..59=SitSide).
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("SeatRecline.png"))
+                {
+                    var sheet = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    const int cw = 480, ch = 560;
+                    var bounds = new Rect(22.0, 133.0 / 3.0, cw / 3.0, ch / 3.0);
+                    for (int k = 0; k < 60; k++)
+                    {
+                        var crop = new CroppedBitmap(sheet, new Int32Rect((k % 10) * cw, (k / 10) * ch, cw, ch));
+                        crop.Freeze();
+                        WritePng(zip, "seated/seat-recline/" + k + ".png", crop, bounds);
+                    }
+                }
                 foreach (var clip in seated)
                 {
                     for (int i = 0; i < clip.Value.Length; i++)
@@ -415,7 +441,7 @@ namespace IslaDesktop
 
         // Reduce heavy silhouette ink in the turn and landing cels without recoloring
         // the interior black trim, pupils, orange piping or existing shadows.
-        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, bool fineInk = false, bool partyInk = false)
+        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, double fineInk = 0, bool partyInk = false)
         {
             var src = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int w = src.PixelWidth, h = src.PixelHeight;
@@ -436,7 +462,7 @@ namespace IslaDesktop
                 {
                     int xx=x+u, yy=y+v;
                     if (xx>=0 && yy>=0 && xx<w && yy<h && data[(yy*w+xx)*4+3]>90) continue;
-                    edge = Math.Max(edge, 1 - (u*u+v*v)/14d);
+                    edge = Math.Max(edge, 1 - (u*u+v*v)/11d);
                 }
                 double lift = edge * correction * (152-light);
                 if (partyInk && !(y>h*.12 && y<h*.26 && x>w*.47 && x<w*.85))
@@ -453,16 +479,17 @@ namespace IslaDesktop
                     double strength = .13 + .38 * Ease((surround-light-30)/90);
                     lift = Math.Max(lift,strength*(152-light));
                 }
-                if (fineInk && y>1 && y<h-2 && x>1 && x<w-2)
+                if (fineInk > 0 && y>2 && y<h-3 && x>2 && x<w-3)
                 {
-                    // The hand-supported cels use a finer, much darker pen. Only
-                    // lighten strokes bounded by light skin or silver hair on both
-                    // sides, excluding the eye band and solid uniform bindings.
-                    bool face = x > w*.20 && x < w*.54 && y > h*.20 && y < h*.54;
-                    int horizontal = Math.Min(InkSurround(data,k-8),InkSurround(data,k+8));
-                    int vertical = Math.Min(InkSurround(data,k-8*w),InkSurround(data,k+8*w));
-                    if (!face && Math.Max(horizontal,vertical)>143)
-                        lift = Math.Max(lift, .52*(143-light));
+                    // Lighten heavy interior ink strokes bounded by light skin, hair, or white uniform
+                    // on both sides, while protecting the eye band and solid dark uniform trim.
+                    bool face = x > w*.20 && x < w*.54 && y > h*.16 && y < h*.52;
+                    int h2 = Math.Min(InkSurround(data,k-8),InkSurround(data,k+8));
+                    int v2 = Math.Min(InkSurround(data,k-8*w),InkSurround(data,k+8*w));
+                    int h3 = Math.Min(InkSurround(data,k-12),InkSurround(data,k+12));
+                    int v3 = Math.Min(InkSurround(data,k-12*w),InkSurround(data,k+12*w));
+                    if (!face && Math.Max(Math.Max(h2,v2),Math.Max(h3,v3))>143)
+                        lift = Math.Max(lift, fineInk*(146-light));
                 }
                 for (int c=0; c<3; c++)
                     dst[k+c]=(byte)Math.Min(data[k+3], Math.Round(data[k+c] + lift*a));
@@ -555,6 +582,7 @@ namespace IslaDesktop
         internal static DrawingImage Drawing(BitmapSource bitmap, Rect bounds)
         {
             var drawing = new DrawingGroup();
+            RenderOptions.SetBitmapScalingMode(drawing, BitmapScalingMode.HighQuality);
             using (var dc = drawing.Open())
             {
                 dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, Width, Height));
@@ -616,24 +644,13 @@ namespace IslaDesktop
                             {
                                 bank.walking[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
                             }
-                            else if (entry.FullName.StartsWith("ramp/", StringComparison.Ordinal))
-                            {
-                                original.Freeze();
-                                bank.rampHair[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = original;
-                            }
-                            else if (entry.FullName.StartsWith("gait/", StringComparison.Ordinal))
-                            {
-                                original.Freeze();
-                                if (entry.Name == "neutral.png") bank.neutralHair = original;
-                                else bank.walkHair[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = original;
-                            }
                             else if (entry.FullName.StartsWith("seated/", StringComparison.Ordinal))
                             {
                                 string clip = entry.FullName.Split('/')[1];
                                 DrawingImage[] frames;
                                 if (!bank.restSequences.TryGetValue(clip, out frames))
                                 {
-                                    frames = new DrawingImage[clip=="party-rise" ? 2 : SeatArtwork.FrameCount(clip)];
+                                    frames = new DrawingImage[clip == "party-rise" ? 2 : clip == "floor-redraw" ? 13 : clip == "seat-recline" ? 60 : SeatArtwork.FrameCount(clip)];
                                     bank.restSequences.Add(clip, frames);
                                 }
                                 frames[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
@@ -648,7 +665,7 @@ namespace IslaDesktop
                     }
                     byte[] pixels;
                     string[] parts = entry.FullName.Split('/');
-                    int density = parts[0] == "standing" || parts[0] == "IdleBlink" || parts[0] == "IdleLook" ||
+                    int density = parts[0] == "standing" || parts[0] == "walk-intro" || parts[0] == "IdleBlink" || parts[0] == "IdleLook" ||
                         parts[0] == "Idle-IdleBlink" || parts[0] == "Idle-IdleLook" ? IdleDensity : Density;
                     int x, y, width, height;
                     using (var data = new BinaryReader(entry.Open()))
@@ -663,6 +680,7 @@ namespace IslaDesktop
                     bitmap.Freeze();
                     var image = Drawing(bitmap, new Rect(x / (double)density, y / (double)density, bitmap.Width, bitmap.Height));
                     if (parts[0] == "standing") bank.standing[int.Parse(parts[1])] = image;
+                    else if (parts[0] == "walk-intro") bank.walkIntro[int.Parse(parts[1])] = image;
                     else if (parts.Length == 1) bank.stills.Add((Pose)Enum.Parse(typeof(Pose), parts[0]), image);
                     else
                     {
@@ -674,9 +692,7 @@ namespace IslaDesktop
                 }
             bank.stills[Pose.Idle] = bank.standing[0];
             bank.standing[0] = null;
-            var contact = (ImageDrawing)((DrawingGroup)bank.stills[Pose.Contact].Drawing).Children[1];
-            bank.walkCycle = new WalkCycle((BitmapSource)contact.ImageSource, contact.Rect, Art.LoadWalkingUniform());
-            bank.walkNeutral = bank.walkCycle.Draw(0, 0, bank.neutralHair);
+            bank.walkNeutral = bank.stills[Pose.Idle];
             var walkingBounds = VisibleBounds(bank.walkNeutral);
             for (int frame = 0; frame < WalkFrames; frame++)
             {
@@ -695,17 +711,26 @@ namespace IslaDesktop
             bank.sleep = new SleepMotion();
             bank.stills[Pose.Lie] = bank.sleep.Rest;
             var floor = bank.restSequences["floor"];
-            floor[floor.Length-1] = bank.sleep.Rest;
+            floor[floor.Length - 1] = bank.sleep.Rest;
+            var floorRedraw = bank.restSequences["floor-redraw"];
+            bank.floorPlay = new DrawingImage[floorRedraw.Length + 2];
+            bank.floorPlay[0] = bank.stills[Pose.Idle];
+            for (int i = 0; i < floorRedraw.Length; i++) bank.floorPlay[i + 1] = floorRedraw[i];
+            bank.floorPlay[bank.floorPlay.Length - 1] = bank.sleep.Rest;
             var recline = bank.restSequences["recline"];
-            for (int i=0; i<16; i++)
+            var settle = SleepMotion.Settle();
+            bank.reclineTail = new DrawingImage[16 + settle.Length + 1];
+            for (int i = 0; i < 16; i++)
             {
                 var sprite = (ImageDrawing)((DrawingGroup)recline[i].Drawing).Children[1];
                 var rect = sprite.Rect;
-                rect.Offset(10*Ease(i/17.0),0);
-                recline[i] = Drawing((BitmapSource)sprite.ImageSource,rect);
+                rect.Offset(10.3 * Ease(i / 16.0), 0);
+                recline[i] = Drawing((BitmapSource)sprite.ImageSource, rect);
+                bank.reclineTail[i] = recline[i];
             }
-            var settle = SleepMotion.Settle();
-            for (int i=16; i<26; i++) recline[i] = settle[(i-16)/2];
+            for (int i = 0; i < settle.Length; i++) bank.reclineTail[16 + i] = settle[i];
+            bank.reclineTail[bank.reclineTail.Length - 1] = bank.sleep.Rest;
+            for (int i = 16; i < 26; i++) recline[i] = settle[(i - 16) / 2];
             recline[26] = bank.sleep.Rest;
             bank.RegisterRestBounds();
             return bank;
@@ -714,6 +739,19 @@ namespace IslaDesktop
         private static byte[] Raster(Sprite sprite, int density)
         {
             return Raster(sprite.Image, SpriteBounds(sprite), density);
+        }
+
+        private static byte[] Raster(DrawingImage image, int density)
+        {
+            var drawing = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(drawing, BitmapScalingMode.HighQuality);
+            using (var dc = drawing.RenderOpen())
+                dc.DrawImage(image, new Rect(0, 0, Width, Height));
+            var raster = new RenderTargetBitmap(Width * density, Height * density, 96 * density, 96 * density, PixelFormats.Pbgra32);
+            raster.Render(drawing);
+            var pixels = new byte[Width * Height * density * density * 4];
+            raster.CopyPixels(pixels, Width * density * 4, 0);
+            return pixels;
         }
 
         private static byte[] Raster(BitmapSource image, Rect bounds, int density)
@@ -729,13 +767,22 @@ namespace IslaDesktop
             return pixels;
         }
 
-        private static byte[] Warp(byte[] a, byte[] b, PatchFlow forward, PatchFlow backward, double t)
+        private static int BottomAlphaRow(byte[] pixels)
+        {
+            for (int y = PixelHeight - 1; y >= 0; y--)
+                for (int x = 0; x < PixelWidth; x++)
+                    if (pixels[(y * PixelWidth + x) * 4 + 3] > 3) return y;
+            return PixelHeight - 1;
+        }
+
+        private static byte[] Warp(byte[] a, byte[] b, PatchFlow forward, PatchFlow backward, double t, bool clampBottom = false)
         {
             var frame = new byte[PixelWidth * PixelHeight * 4];
             var p = new double[4]; var q = new double[4];
+            int maxY = clampBottom ? Math.Max(BottomAlphaRow(a), BottomAlphaRow(b)) : PixelHeight - 1;
             double first = (1 - t) * (1 - t), second = t * t;
             double blend = second / (first + second);
-            for (int y = 0; y < PixelHeight; y++)
+            for (int y = 0; y <= maxY; y++)
                 for (int x = 0; x < PixelWidth; x++)
                 {
                     double logicalX = x / (double)Density, logicalY = y / (double)Density;
@@ -756,6 +803,32 @@ namespace IslaDesktop
                 }
             RemoveDetachedPixels(frame);
             return frame;
+        }
+
+        // Crisp single-cel ponytail-tip ease (zero alpha crossfade or leg ghosting).
+        // direction = +1 fans standing-idle-v9 hair gently outward toward walk #00;
+        // direction = -1 tucks walk #00 hair gently inward toward standing-idle-v9.
+        private static byte[] EaseWalkHair(byte[] src, double direction, int density)
+        {
+            int pw = Width * density, ph = Height * density;
+            var dst = new byte[pw * ph * 4];
+            var px = new double[4];
+            for (int y = 0; y < ph; y++)
+            {
+                double ly = y / (double)density;
+                double tailV = Ease((ly - 42.0) / 28.0) * Ease((122.0 - ly) / 14.0);
+                for (int x = 0; x < pw; x++)
+                {
+                    double lx = x / (double)density;
+                    double leftTail = Ease((76.0 - lx) / 14.0) * tailV;
+                    double sx = lx + direction * 2.4 * leftTail;
+                    double sy = ly - direction * 0.9 * leftTail;
+                    Sample(src, sx * density, sy * density, px, pw, ph);
+                    int at = (y * pw + x) * 4;
+                    for (int c = 0; c < 4; c++) dst[at + c] = (byte)Math.Round(px[c]);
+                }
+            }
+            return dst;
         }
 
         private static double StandingBreath(double time)
@@ -814,8 +887,7 @@ namespace IslaDesktop
                     Ease((dy - 61) / 9) * Ease((110 - dy) / 9);
                 if (paintMix > 0)
                 {
-                    double paintedY = sy - 3.15;
-                    Sample(inhale, sx * IdleDensity, paintedY * IdleDensity, painted, width, height);
+                    Sample(inhale, sx * IdleDensity, sy * IdleDensity, painted, width, height);
                     if (painted[3] > 245 && pixel[3] > 245)
                         for (int c = 0; c < 3; c++) pixel[c] += (painted[c] - pixel[c]) * paintMix;
                 }
@@ -927,23 +999,26 @@ namespace IslaDesktop
         // Search overlapping patches of silhouette and luminosity on the aligned key drawings.
         private sealed class PatchFlow
         {
-            private const int Gap = 7, Search = 28;
-            private const int Columns = Width / Gap + 1, Rows = Height / Gap + 1;
+            private const int DefaultGap = 7, DefaultSearch = 28;
+            private readonly int gap, columns, rows;
             private readonly Vector[] field;
 
-            public PatchFlow(byte[] from, byte[] to, Pose fromPose, Pose toPose)
+            public PatchFlow(byte[] from, byte[] to, Pose fromPose, Pose toPose, int gap = DefaultGap, int defaultSearch = DefaultSearch)
             {
+                this.gap = gap;
+                columns = Width / gap + 1;
+                rows = Height / gap + 1;
                 var a = Features(from); var b = Features(to);
                 int[] fromJoints, toJoints;
                 Landmarks.TryGetValue(fromPose, out fromJoints);
                 Landmarks.TryGetValue(toPose, out toJoints);
                 bool guided = fromJoints != null && toJoints != null;
-                var vectors = new Vector[Columns * Rows];
+                var vectors = new Vector[columns * rows];
                 var weight = new int[vectors.Length];
-                for (int row = 0; row < Rows; row++)
-                    for (int column = 0; column < Columns; column++)
+                for (int row = 0; row < rows; row++)
+                    for (int column = 0; column < columns; column++)
                     {
-                        int x = column * Gap, y = row * Gap, at = row * Columns + column;
+                        int x = column * gap, y = row * gap, at = row * columns + column;
                         int energy = 0;
                         for (int j = -4; j <= 4; j += 2)
                             for (int i = -4; i <= 4; i += 2) energy += Value(a, x + i, y + j) >> 8;
@@ -951,7 +1026,7 @@ namespace IslaDesktop
                         weight[at] = energy;
                         Vector expected = guided ? Estimate(fromJoints, toJoints, x, y) : new Vector();
                         int expectedX = (int)Math.Round(expected.X), expectedY = (int)Math.Round(expected.Y);
-                        int search = guided ? 16 : Search;
+                        int search = guided ? 16 : defaultSearch;
                         int constraint = guided ? 112 : 6;
                         int bestX = 0, bestY = 0, best = Int32.MaxValue;
                         for (int dy = expectedY - search; dy <= expectedY + search; dy += 4)
@@ -964,16 +1039,16 @@ namespace IslaDesktop
                         vectors[at] = guided ? new Vector(bestX, bestY) * .77 + expected * .23 : new Vector(bestX, bestY);
                     }
                 field = new Vector[vectors.Length];
-                for (int row = 0; row < Rows; row++)
-                    for (int column = 0; column < Columns; column++)
+                for (int row = 0; row < rows; row++)
+                    for (int column = 0; column < columns; column++)
                     {
-                        int at = row * Columns + column;
+                        int at = row * columns + column;
                         Vector sum = new Vector();
                         int total = 0;
-                        for (int j = Math.Max(0, row - 2); j <= Math.Min(Rows - 1, row + 2); j++)
-                            for (int i = Math.Max(0, column - 2); i <= Math.Min(Columns - 1, column + 2); i++)
+                        for (int j = Math.Max(0, row - 2); j <= Math.Min(rows - 1, row + 2); j++)
+                            for (int i = Math.Max(0, column - 2); i <= Math.Min(columns - 1, column + 2); i++)
                             {
-                                int n = j * Columns + i;
+                                int n = j * columns + i;
                                 int importance = weight[n] * (7 - 2 * (Math.Abs(i - column) + Math.Abs(j - row)));
                                 if (importance <= 0) continue;
                                 sum += vectors[n] * importance;
@@ -1030,13 +1105,13 @@ namespace IslaDesktop
 
             public Vector At(double x, double y)
             {
-                double column = Math.Max(0, Math.Min(Columns - 1.001, x / Gap));
-                double row = Math.Max(0, Math.Min(Rows - 1.001, y / Gap));
+                double column = Math.Max(0, Math.Min(columns - 1.001, x / gap));
+                double row = Math.Max(0, Math.Min(rows - 1.001, y / gap));
                 int i = (int)column, j = (int)row;
                 double u = column - i, v = row - j;
-                int index = j * Columns + i;
+                int index = j * columns + i;
                 return (field[index] * (1 - u) + field[index + 1] * u) * (1 - v) +
-                    (field[index + Columns] * (1 - u) + field[index + Columns + 1] * u) * v;
+                    (field[index + columns] * (1 - u) + field[index + columns + 1] * u) * v;
             }
         }
     }

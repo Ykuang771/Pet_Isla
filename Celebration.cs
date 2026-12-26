@@ -34,31 +34,79 @@ namespace IslaDesktop
 
     internal sealed class Celebration
     {
-        public const double Duration = 6.0;
-        public const double Reach=.24, Return=5.60;
+        public const double Duration = 5.65;
+        public const double Reach=.24, Return=5.46;
         internal const double Pop = 2.52;
-        readonly DrawingImage[] cels = new DrawingImage[36];
+        readonly BitmapSource[] rawCels = new BitmapSource[38];
+        readonly int[] rawTop = new int[38], rawBot = new int[38];
+        readonly double[] rawAnkleX = new double[38];
+        readonly DrawingImage[] cels = new DrawingImage[38];
         readonly Brush[] colors = { Brushes.Gold, Brushes.Coral, Brushes.HotPink, Brushes.Turquoise,
             Brushes.MediumPurple, Brushes.White, Brushes.DeepSkyBlue };
         readonly Pen[,] ink = new Pen[7,17];
         DrawingImage lastFrame;
         int lastStep = -1;
         bool lastLeft;
-        // Hold the pull under tension, then let the recoil and the paper settle.
-        static readonly double[] starts = {Reach,.46,.69,.93,1.16,1.38,1.60,1.82,2.06,2.37,Pop,2.65,2.86,3.18,3.54,3.88,4.10,4.26,4.36,4.44,4.53,4.69,4.88,5.01,5.10,5.19,5.30,5.43};
-        static readonly int[] order = {13,1,14,2,15,3,4,16,5,17,6,18,19,7,20,8,24,25,26,31,28,29,30,31,32,33,34,35};
+        // Hold the pull under tension, lower the popper cleanly with foot-locked X, and bridge via 36 -> 37 into Standing Idle.
+        static readonly double[] starts = {Reach,.46,.69,.93,1.16,1.38,1.60,1.82,2.06,2.37,Pop,2.65,2.86,3.18,3.54,3.88,4.10,4.32,4.54,4.78,5.02,5.24};
+        static readonly int[] order = {13,1,14,2,15,3,4,16,5,17,6,18,19,7,20,8,24,25,33,34,36,37};
 
         public Celebration()
         {
             Load("Party.png",0);
             Load("PartyBetween.png",12);
             Load("PartyReturn.png",24);
+            LoadBridge("PartyBridge.png",36);
             for (int i=0;i<colors.Length;i++)
                 for (int w=0;w<=16;w++)
                 {
                     ink[i,w]=new Pen(colors[i],w*.1);
                     ink[i,w].Freeze();
                 }
+        }
+        static void CalibratePartyPixels(byte[] pixels)
+        {
+            for (int p = 0; p < pixels.Length; p += 4)
+            {
+                if (pixels[p + 3] < 16) continue;
+                double b = pixels[p], g = pixels[p + 1], r = pixels[p + 2];
+                double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                double sat = Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b));
+                bool hair = b > r + 3 && lum > 140 && lum < 245 && sat > 5 && sat < 55;
+                if (hair)
+                {
+                    r = Math.Min(248, r + 4.5);
+                    g = Math.Min(248, g + 8.0);
+                    b = Math.Min(252, b + 8.5);
+                }
+                else if (lum > 165 && sat < 26 && b >= r - 8)
+                {
+                    r = Math.Min(246, r + 15.0);
+                    g = Math.Min(246, g + 19.0);
+                    b = Math.Min(249, b + 16.5);
+                }
+                else if (r > g + 6 && g > b + 4 && lum > 140 && sat < 85)
+                {
+                    r = Math.Min(255, r + 5.5);
+                    g = Math.Min(255, g + 10.0);
+                    b = Math.Min(255, b + 7.5);
+                }
+                pixels[p] = (byte)Math.Round(b);
+                pixels[p + 1] = (byte)Math.Round(g);
+                pixels[p + 2] = (byte)Math.Round(r);
+            }
+        }
+        static double MeasureFootX(byte[] pixels, int width, int minY, int maxY)
+        {
+            int footTop = minY + (int)Math.Round(0.88 * (maxY - minY));
+            double sum = 0, mass = 0;
+            for (int py = footTop; py <= maxY; py++)
+                for (int px = 0; px < width; px++)
+                {
+                    int a = pixels[(py * width + px) * 4 + 3];
+                    if (a >= 128) { sum += px * a; mass += a; }
+                }
+            return mass > 0 ? sum / mass : width * .5;
         }
         void Load(string name,int offset)
         {
@@ -79,18 +127,51 @@ namespace IslaDesktop
                     for(int j=3;j<pixels.Length;j+=4)
                         pixels[j]=(byte)Math.Max(0,Math.Min(255,(pixels[j]-low)*255/(241-low)));
                     MotionFrames.RemoveDetachedPixels(pixels,256);
+                    Art.ApplyRestPalettePixels(pixels,false,1,-3);
+                    CalibratePartyPixels(pixels);
+                    int minY=bottom, maxY=0;
+                    for(int py=0;py<bottom;py++)
+                        for(int px=0;px<256;px++)
+                            if(pixels[(py*256+px)*4+3]>=32)
+                            {
+                                if(py<minY) minY=py;
+                                if(py>maxY) maxY=py;
+                            }
                     var bitmap=BitmapSource.Create(256,bottom,96,96,PixelFormats.Bgra32,null,pixels,1024);
                     bitmap.Freeze();
-                    // Align the skirt hem at y=111 and centre the hips above the idle boots.
-                    double scale=closing?.343:.356;
-                    // The recoil drawings lean back over planted feet. Register the
-                    // ankle midpoint to the standing midpoint at x=89.33.
-                    int ankle=closing?405:390;
-                    int lo=100,hi=225;
-                    while(lo<hi && pixels[ankle*1024+lo*4+3]<128) lo++;
-                    while(hi>lo && pixels[ankle*1024+hi*4+3]<128) hi--;
-                    double x=89.33-(lo+hi+1)*.5*scale;
-                    cels[i+offset]=MotionFrames.Drawing(bitmap,new Rect(x,111-(closing?288:bottom-192)*scale,256*scale,bottom*scale));
+                    rawCels[i+offset]=bitmap;
+                    rawTop[i+offset]=minY;
+                    rawBot[i+offset]=maxY;
+                    rawAnkleX[i+offset]=MeasureFootX(pixels,256,minY,maxY);
+                }
+            }
+        }
+        void LoadBridge(string name, int offset)
+        {
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+            {
+                var png = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                var sheet = new FormatConvertedBitmap(png.Frames[0], PixelFormats.Bgra32, null, 0);
+                const int bottom = 486;
+                for (int i = 0; i < 2; i++)
+                {
+                    var pixels = new byte[256 * bottom * 4];
+                    sheet.CopyPixels(new Int32Rect(i * 256, 0, 256, bottom), pixels, 1024, 0);
+                    MotionFrames.RemoveDetachedPixels(pixels, 256);
+                    int minY = bottom, maxY = 0;
+                    for (int py = 0; py < bottom; py++)
+                        for (int px = 0; px < 256; px++)
+                            if (pixels[(py * 256 + px) * 4 + 3] >= 32)
+                            {
+                                if (py < minY) minY = py;
+                                if (py > maxY) maxY = py;
+                            }
+                    var bitmap = BitmapSource.Create(256, bottom, 96, 96, PixelFormats.Bgra32, null, pixels, 1024);
+                    bitmap.Freeze();
+                    rawCels[offset + i] = bitmap;
+                    rawTop[offset + i] = minY;
+                    rawBot[offset + i] = maxY;
+                    rawAnkleX[offset + i] = MeasureFootX(pixels, 256, minY, maxY);
                 }
             }
         }
@@ -126,8 +207,8 @@ namespace IslaDesktop
         bool registered;
         internal void Register(MotionFrames bank)
         {
-            // Composite once on the native idle grid. Keep the drawn knee bend
-            // during recoil. Join at the straight ankles above the original boots.
+            // Measure exact visible bounds and ankle midpoint of the live Standing Idle
+            // so celebration frames match StandingAt(0,0) with 0 size or position jump.
             var idle=(ImageDrawing)((DrawingGroup)bank.StandingAt(0,0).Drawing).Children[1];
             var source=(BitmapSource)idle.ImageSource;
             int stride=source.PixelWidth*4;
@@ -136,25 +217,43 @@ namespace IslaDesktop
             const int density=MotionFrames.IdleDensity;
             const int width=MotionFrames.Width*density, height=MotionFrames.Height*density;
             int left=(int)Math.Round(idle.Rect.X*density), top=(int)Math.Round(idle.Rect.Y*density);
-            // The partly hidden cuff is used both entering and leaving the pose.
-            for(int slot=0;slot<cels.Length;slot++)
+            int idleMinY=source.PixelHeight, idleMaxY=0;
+            for(int py=0;py<source.PixelHeight;py++)
+                for(int px=0;px<source.PixelWidth;px++)
+                    if(legs[py*stride+px*4+3]>=32)
+                    {
+                        if(py<idleMinY) idleMinY=py;
+                        if(py>idleMaxY) idleMaxY=py;
+                    }
+            double idleTop=idle.Rect.Y+(double)idleMinY/density;
+            double idleBot=idle.Rect.Y+(double)idleMaxY/density;
+            double idleHeight=Math.Max(100.0,idleBot-idleTop);
+            double idleAnkleX = idle.Rect.X + MeasureFootX(legs, source.PixelWidth, idleMinY, idleMaxY) / density;
+            int blendStartY = (int)Math.Round((idleBot - 18.0) * density);
+
+            for(int slot=0;slot<rawCels.Length;slot++)
             {
-                if(cels[slot]==null) continue;
+                if(rawCels[slot]==null) continue;
+                double celH=Math.Max(100.0,rawBot[slot]-rawTop[slot]);
+                double scale=idleHeight/celH;
+                double x=idleAnkleX-rawAnkleX[slot]*scale;
+                double y=idleBot-rawBot[slot]*scale;
                 var visual=new DrawingVisual();
                 RenderOptions.SetBitmapScalingMode(visual,BitmapScalingMode.HighQuality);
-                using(var dc=visual.RenderOpen()) dc.DrawDrawing(cels[slot].Drawing);
+                using(var dc=visual.RenderOpen())
+                    dc.DrawImage(rawCels[slot],new Rect(x,y,rawCels[slot].PixelWidth*scale,rawCels[slot].PixelHeight*scale));
                 var target=new RenderTargetBitmap(width,height,96*density,96*density,PixelFormats.Pbgra32);
                 target.Render(visual);
                 var data=new byte[width*height*4];
                 target.CopyPixels(data,width*4,0);
-                for(int y=150*density;y<height;y++)
+                for(int py=Math.Max(0,blendStartY);py<height;py++)
                 {
-                    double mix=Math.Min(1,(y-150*density)/(3.0*density));
-                    for(int x=0;x<width;x++)
+                    double mix=Math.Min(1,(py-blendStartY)/(3.5*density));
+                    for(int px=0;px<width;px++)
                     {
-                        int dst=(y*width+x)*4;
-                        int src=(y-top)*stride+(x-left)*4;
-                        bool inside=x>=left && x<left+source.PixelWidth && y<top+source.PixelHeight;
+                        int dst=(py*width+px)*4;
+                        int src=(py-top)*stride+(px-left)*4;
+                        bool inside=px>=left && px<left+source.PixelWidth && py>=top && py<top+source.PixelHeight;
                         for(int k=0;k<4;k++)
                             data[dst+k]=(byte)Math.Round(data[dst+k]*(1-mix)+(inside?legs[src+k]:0)*mix);
                     }

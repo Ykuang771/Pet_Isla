@@ -133,12 +133,30 @@ namespace IslaDesktop
             }
             double remaining = drowsy ? 1 - Recline : Recline;
             if (remaining == 0) return;
-            const double acceleration = 4.6;
-            // Waking puts weight on the supporting arm before the body can lift faster.
-            double weightOnHand = Math.Max(0, Math.Min(1, (.80 - Recline) / .48));
-            weightOnHand *= weightOnHand * (3 - 2 * weightOnHand);
-            double limit = drowsy ? (floor ? .89 : .69) :
-                (floor ? .69 + .24 * weightOnHand : .65 + .17 * weightOnHand);
+            double acceleration = drowsy ? 3.8 : 4.8;
+            double limit;
+            if (drowsy)
+            {
+                // Natural anime weight curve: gentle ease-in, gravity-assisted arc, cushioned palm/elbow catch, and soft settle.
+                double arc = Math.Sin(Math.PI * Math.Max(0, Math.Min(1, Recline)));
+                if (floor)
+                {
+                    double elbowCatch = Math.Exp(-Math.Pow((Recline - .64) / .11, 2));
+                    limit = .62 * (.58 + .42 * arc - .18 * elbowCatch);
+                }
+                else
+                {
+                    double settleCatch = Math.Exp(-Math.Pow((Recline - .72) / .13, 2));
+                    limit = .76 * (.54 + .46 * arc - .10 * settleCatch);
+                }
+            }
+            else
+            {
+                // Waking puts weight on the supporting arm before the body can lift faster.
+                double weightOnHand = Math.Max(0, Math.Min(1, (.80 - Recline) / .48));
+                weightOnHand *= weightOnHand * (3 - 2 * weightOnHand);
+                limit = floor ? .70 + .22 * weightOnHand : .68 + .18 * weightOnHand;
+            }
             double speed = Math.Min(limit, Math.Sqrt(2 * acceleration * remaining));
             velocity = Math.Min(speed, velocity + acceleration * dt);
             double travel = Math.Min(remaining, velocity * dt);

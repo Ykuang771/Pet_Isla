@@ -2,7 +2,7 @@
 
 Pet_Isla 是以艾拉为主题的独立 Windows 桌面宠物，用 C# 和 WPF 构建。她可以在任务栏或应用窗口上坐下、在窗口间跳跃。站着或坐着时，闲置一段时间后都能躺下。收到鼠标点击或键盘按键后，她会回到入睡前的姿势。
 
-[下载 Windows 版](https://github.com/Ykuang771/Pet_Isla/releases/latest/download/IslaDesktop.exe) · [查看行走预览](docs/Isla-Walk-1.0.24.mp4) · [查看睡眠预览](docs/Isla-Sleep-1.0.28.mp4) · [查看礼炮预览](docs/Isla-Party-1.0.37.mp4) · [更新记录](CHANGELOG.md)
+[下载 Windows 版](https://github.com/Ykuang771/Pet_Isla/releases/latest/download/IslaDesktop.exe) · [查看行走预览](docs/Isla-Walk-1.0.39.mp4) · [查看睡眠预览](docs/Isla-Sleep-1.0.28.mp4) · [查看礼炮预览](docs/Isla-Party-1.0.37.mp4) · [更新记录](CHANGELOG.md)
 
 双击 `IslaDesktop.exe` 启动。更新前可从托盘退出旧版。首次出现在主屏右下角。桌宠的画面和动画帧已内嵌在 EXE 中。
 
@@ -32,7 +32,7 @@ Pet_Isla 是以艾拉为主题的独立 Windows 桌面宠物，用 C# 和 WPF �
 
 键鼠累计独立保存在 `%LOCALAPPDATA%\IslaDesktop\stats.json`。
 
-走路使用独立绘制的低抬脚步态，共用支撑线和缩放比例。坐着入睡时，按正面、斜面和侧面分别起势，再接入侧躺。站立入睡按脚掌落点、撑地和侧躺分段绘制。绘制的关键帧和预生成的中间帧随屏幕刷新播放。拖动位置按屏幕绘制节奏更新。
+走路采用 41 帧 3/4 视角手绘风格小步循环与 4 帧细腿转身过渡，配以慢拖防抽搐、转向滞回防抖与松手平滑收步（当前 `v1.0.39` 走路步态与手感已获基本认可，唯一待继续优化的已知问题是局部极窄夹角的抠图精细度）。坐着入睡时，按正面、斜面和侧面分别起势，再接入侧躺。站立入睡按脚掌落点、撑地和侧躺分段绘制。绘制的关键帧和预生成的中间帧随屏幕刷新播放。拖动位置按屏幕绘制节奏更新。
 
 ## 本地录音
 

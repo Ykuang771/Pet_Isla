@@ -20,32 +20,33 @@ try {
     $poses = Join-Path $PSScriptRoot 'art\poses.png'
     $extra = Join-Path $PSScriptRoot 'art\extra.png'
     $finish = Join-Path $PSScriptRoot 'art\finish.png'
-    $walkRedraw = Join-Path $PSScriptRoot 'art\walk-redraw.png'
-    $walkUniform = Join-Path $PSScriptRoot 'art\walk-uniform.png'
-    $uniformResource = "/resource:$walkUniform,WalkUniform.png"
+    $walkCycle = Join-Path $PSScriptRoot 'art\walk-cycle.png'
+    $turnToWalk = Join-Path $PSScriptRoot 'art\turn-to-walk.png'
     $seatCels = Join-Path $PSScriptRoot 'art\seat-cels.png'
     $seatManifest = Join-Path $PSScriptRoot 'art\seat-cels.csv'
     $seatEntry = Join-Path $PSScriptRoot 'art\seat-entry.png'
     $seatEntryManifest = Join-Path $PSScriptRoot 'art\seat-entry.csv'
-    $uprightTurn = Join-Path $PSScriptRoot 'art\upright-turn.png'
-    $uprightTurnManifest = Join-Path $PSScriptRoot 'art\upright-turn.csv'
+    $standingIdle = Join-Path $PSScriptRoot 'art\standing-idle-v9.png'
     $standingInhale = Join-Path $PSScriptRoot 'art\standing-inhale-redraw.png'
+    $partyRise = Join-Path $PSScriptRoot 'art\party-rise.png'
+    $floorRedraw = Join-Path $PSScriptRoot 'art\floor-redraw.png'
+    $seatRecline = Join-Path $PSScriptRoot 'art\seat-recline.png'
     $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
         '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
     $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
-        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkArtwork.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
-    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkRedraw,WalkRedraw.png" $uniformResource "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$uprightTurn,UprightTurn.png" "/resource:$uprightTurnManifest,UprightTurn.csv" "/resource:$standingInhale,StandingInhale.png" @sources
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
     $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$PSScriptRoot\art\sleep-hair.png,SleepHair.png" "/resource:$PSScriptRoot\art\sleep-settle.png,SleepSettle.png" "/resource:$fontResources,IslaDesktop.g.resources" $uniformResource @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\party-bridge.png,PartyBridge.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$PSScriptRoot\art\sleep-hair.png,SleepHair.png" "/resource:$PSScriptRoot\art\sleep-settle.png,SleepSettle.png" "/resource:$fontResources,IslaDesktop.g.resources" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
