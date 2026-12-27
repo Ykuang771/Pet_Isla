@@ -14,13 +14,13 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.40.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.41.0")]
 
 namespace IslaDesktop
 {
     internal enum Activity { Idle, Drag, SettleSeat, Sit, RiseSeat, TurnUpright, FloorRest, Jump, Approach, Climb, Dance, Pat, Food }
 
-    internal sealed class IslaWindow : Window
+    internal sealed partial class IslaWindow : Window
     {
         private const string PetName = "艾拉桌宠";
         private readonly MotionFrames motion;
@@ -36,9 +36,7 @@ namespace IslaDesktop
         };
         private readonly UsagePanel usagePanel;
         private bool lastPressWasClick, doublePress;
-        private readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
         private readonly Forms.NotifyIcon tray;
-        private readonly Forms.ToolStripMenuItem focusStatus, foregroundStatus, visibility, sound, pin, sizeMenu;
         private readonly DispatcherTimer scheduler = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly VoiceClips voice = new VoiceClips();
@@ -151,73 +149,15 @@ namespace IslaDesktop
                 else EndPointer(false);
             };
 
-            focusStatus = Add(menu.Items, "专注计时", null);
-            focusStatus.Enabled = false;
-            foregroundStatus = Add(menu.Items, "前台窗口", null);
-            foregroundStatus.Enabled = false;
-            Add(menu.Items, "闹钟、专注与待办", ShowPlanner);
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            Add(menu.Items, "坐到最近的窗口顶边", SitNearby);
-            Add(menu.Items, "跳到另一扇窗口", SitNearby);
-            Add(menu.Items, "攀墙", delegate { WhenUpright(ClimbWall); });
-            Add(menu.Items, "跳舞", delegate { WhenUpright(() => StartReaction(Activity.Dance)); });
-            Add(menu.Items, "摸摸头", Pat);
-            var food = Add(menu.Items, "投喂", null);
-            Add(food.DropDownItems, "热茶", delegate { Feed(true, "谢谢。茶的温度刚刚好。"); });
-            Add(food.DropDownItems, "饼干", delegate { Feed(false, "谢谢。饼干很好吃。"); });
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            sound = Add(menu.Items, "播放本地录音", ToggleVoice);
-            Add(menu.Items, "打开语音素材目录", OpenVoiceFolder);
-            var performances = Add(menu.Items, "待机演出", null);
-            Add(performances.DropDownItems, "浮空茶室", delegate { PreviewPerformance(IdlePerformance.Tea); });
-            Add(performances.DropDownItems, "纸翼捎信", delegate { PreviewPerformance(IdlePerformance.Letter); });
-            Add(menu.Items, "预览万次礼炮", delegate
-            {
-                if (!IsVisible) Show();
-                RecordInput();
-                if (partyCount == 0) previewParty = true;
-            });
-            Add(menu.Items, "预览坐躺动画", PreviewSeatedRest);
-            var floorPreview = Add(menu.Items, "预览站立入睡", BeginFloorRest);
-            sizeMenu = Add(menu.Items, "角色大小", null);
-            foreach (int percent in Planner.SizePresets)
-            {
-                int size = percent;
-                var option = Add(sizeMenu.DropDownItems, size + "%", delegate { SetSize(size); });
-                option.Tag = size;
-            }
-            pin = Add(menu.Items, "总在最上层", delegate
-            {
-                planner.Data.AlwaysOnTop = !planner.Data.AlwaysOnTop;
-                UpdateTopmost();
-                planner.Save();
-            });
-            var startup = Add(menu.Items, "开机自启", null);
-            startup.Click += delegate
-            {
-                try { LoginStartup.Set(!LoginStartup.Enabled); }
-                catch (Exception error) { MessageBox.Show(error.Message, "无法更改开机自启"); }
-            };
-            visibility = Add(menu.Items, "隐藏艾拉", ToggleVisibility);
-            Add(menu.Items, "回到主屏右下角", GoHome);
-            Add(menu.Items, "退出", Close);
-            menu.Opening += delegate
-            {
-                focusStatus.Text = planner.FocusText(DateTime.UtcNow);
-                var foreground = surfaces.ForegroundTitle();
-                foregroundStatus.Text = foreground.Length == 0 ? "前台窗口：未识别" : "前台窗口：" + foreground;
-                sound.Checked = planner.Data.Voice;
-                pin.Checked = planner.Data.AlwaysOnTop;
-                try { startup.Checked = LoginStartup.Enabled; startup.Enabled = true; }
-                catch (Exception) { startup.Checked = startup.Enabled = false; }
-                visibility.Text = IsVisible ? "隐藏艾拉" : "显示艾拉";
-                floorPreview.Enabled = activity == Activity.Idle || activity == Activity.FloorRest;
-                foreach (Forms.ToolStripMenuItem option in sizeMenu.DropDownItems) option.Checked = (int)option.Tag == planner.Data.SizePercent;
-            };
-            menu.Closed += delegate { inputMenuOpen = false; };
             var version = typeof(IslaWindow).Assembly.GetName().Version.ToString(3);
-            tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName + " " + version, ContextMenuStrip = menu };
+            tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName + " " + version };
             tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ToggleVisibility(); };
+            tray.MouseUp += delegate(object sender, Forms.MouseEventArgs e) {
+                if (e.Button == Forms.MouseButtons.Right) OpenInputMenu(Forms.Cursor.Position);
+            };
+            PreviewMouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) {
+                if (!captured) { e.Handled=true; OpenInputMenu(Forms.Cursor.Position); }
+            };
             tray.BalloonTipClicked += delegate { ShowPlanner(); };
             planner.Alert += Alarm;
             SourceInitialized += delegate
@@ -284,7 +224,7 @@ namespace IslaDesktop
                 planner.Alert -= Alarm;
                 if (plans != null) plans.Close();
                 voice.Dispose();
-                tray.Dispose(); menu.Dispose();
+                tray.Dispose(); if (menu != null) menu.Close();
             };
             Place(DefaultPosition());
             Draw(Pose.Idle, 0, 0);
@@ -323,15 +263,6 @@ namespace IslaDesktop
             bool overToolbar = !captured && inputBadge.IsVisible &&
                 DesktopSurfaces.IsWindowAtPoint(inputBadge.Handle, cursor);
             UpdateInputBadge(hovered, clock.Elapsed.TotalSeconds, overToolbar || inputMenuOpen);
-        }
-
-        private void OpenInputMenu(System.Drawing.Point anchor)
-        {
-            // Finish the mouse gesture in the toolbar before WinForms takes capture for its menu.
-            inputMenuOpen = true;
-            inputBadge.SetOpacity(1);
-            menu.Show(anchor, Forms.ToolStripDropDownDirection.AboveLeft);
-            if (!menu.Visible) inputMenuOpen = false;
         }
 
         private void HideInputBadge()
@@ -452,7 +383,7 @@ namespace IslaDesktop
                 try
                 {
                     badge.MenuButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    if (!inputMenuOpen || !menu.Visible || !menu.Items.Contains(sizeMenu))
+                    if (!inputMenuOpen || menu == null || !menu.IsVisible || new Rect(menu.Left,menu.Top,menu.Width,menu.Height).IntersectsWith(new Rect(Left,Top,Width,Height)))
                         throw new InvalidDataException("Toolbar button must open the existing pet menu");
                     menu.Close();
                     if (inputMenuOpen) throw new InvalidDataException("Closing the pet menu must release the toolbar");
@@ -569,14 +500,6 @@ namespace IslaDesktop
             if (activity == Activity.FloorRest) SetFloorShift();
             SavePosition();
             nextPerchCheck = 0;
-        }
-
-        private static Forms.ToolStripMenuItem Add(Forms.ToolStripItemCollection target, string text, Action action)
-        {
-            var item = new Forms.ToolStripMenuItem(text);
-            if (action != null) item.Click += delegate { action(); };
-            target.Add(item);
-            return item;
         }
 
         private Point DefaultPosition()

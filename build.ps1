@@ -36,7 +36,7 @@ try {
         '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
-    $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
+    $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'PetMenu.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
         'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
     & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" @sources
