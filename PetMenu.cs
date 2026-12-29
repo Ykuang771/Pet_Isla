@@ -15,6 +15,49 @@ namespace IslaDesktop
     {
         private PetMenu menu;
 
+        private void OpenPetMenu()
+        {
+            if (menu != null) { menu.Close(); return; }
+            if (!IsVisible) { OpenInputMenu(Forms.Cursor.Position); return; }
+            EnsureInputBadgeReady();
+            OpenInputMenu(ResolvePetMenuAnchor());
+        }
+
+        private void EnsureInputBadgeReady()
+        {
+            if (inputBadge == null || badgeParty || inputCounter == null || !inputCounter.Total.HasValue) return;
+            if (!inputBadge.IsVisible || !double.IsNaN(hoverEnded))
+            {
+                hoverEnded = double.NaN;
+                double feetCenter;
+                Rect bounds = InputBadgeCharacterBounds(out feetCenter);
+                inputBadge.Place(inputCounter.Total, bounds, feetCenter, surfaces.WorkingArea(root), false, inputToolbarTaskbar);
+                if (inputToolbarTaskbar.HasValue && inputBadge.IsVisible)
+                    DesktopSurfaces.KeepAboveTaskbar(inputBadge.Handle, perch);
+            }
+        }
+
+        private System.Drawing.Point ResolvePetMenuAnchor()
+        {
+            if (inputBadge != null)
+            {
+                var badgeAnchor = inputBadge.MenuAnchor();
+                if (badgeAnchor.HasValue) return badgeAnchor.Value;
+            }
+            double feetCenter;
+            Rect bounds = InputBadgeCharacterBounds(out feetCenter);
+            Point? expected = InputCountBadge.ExpectedMenuAnchor(
+                bounds, feetCenter, surfaces.WorkingArea(root), inputToolbarTaskbar, surfaces.ScaleY,
+                inputBadge == null ? (Size?)null : inputBadge.MeasureSize(inputToolbarTaskbar));
+            if (expected.HasValue)
+                return new System.Drawing.Point(
+                    (int)Math.Round(expected.Value.X * surfaces.ScaleX),
+                    (int)Math.Round(expected.Value.Y * surfaces.ScaleY));
+            return new System.Drawing.Point(
+                (int)Math.Round((Left + Width) * surfaces.ScaleX),
+                (int)Math.Round((Top + Height) * surfaces.ScaleY));
+        }
+
         private void OpenInputMenu(System.Drawing.Point anchor)
         {
             if (menu != null) { menu.Close(); return; }

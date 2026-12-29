@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.41.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.42.0")]
 
 namespace IslaDesktop
 {
@@ -153,10 +153,10 @@ namespace IslaDesktop
             tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = PetName + " " + version };
             tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ToggleVisibility(); };
             tray.MouseUp += delegate(object sender, Forms.MouseEventArgs e) {
-                if (e.Button == Forms.MouseButtons.Right) OpenInputMenu(Forms.Cursor.Position);
+                if (e.Button == Forms.MouseButtons.Right) OpenPetMenu();
             };
             PreviewMouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) {
-                if (!captured) { e.Handled=true; OpenInputMenu(Forms.Cursor.Position); }
+                if (!captured) { e.Handled=true; OpenPetMenu(); }
             };
             tray.BalloonTipClicked += delegate { ShowPlanner(); };
             planner.Alert += Alarm;
@@ -385,8 +385,39 @@ namespace IslaDesktop
                     badge.MenuButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     if (!inputMenuOpen || menu == null || !menu.IsVisible || new Rect(menu.Left,menu.Top,menu.Width,menu.Height).IntersectsWith(new Rect(Left,Top,Width,Height)))
                         throw new InvalidDataException("Toolbar button must open the existing pet menu");
+                    var buttonMenu = new Rect(menu.Left, menu.Top, menu.Width, menu.Height);
                     menu.Close();
                     if (inputMenuOpen) throw new InvalidDataException("Closing the pet menu must release the toolbar");
+
+                    OpenPetMenu();
+                    if (!inputMenuOpen || menu == null || !menu.IsVisible ||
+                        Math.Abs(menu.Left - buttonMenu.Left) > 1 || Math.Abs(menu.Top - buttonMenu.Top) > 1)
+                        throw new InvalidDataException("Right-clicking Isla must align the menu with the toolbar menu button");
+                    menu.Close();
+
+                    badge.Hide();
+                    OpenPetMenu();
+                    if (!inputMenuOpen || menu == null || !menu.IsVisible || !badge.IsVisible ||
+                        Math.Abs(menu.Left - buttonMenu.Left) > 1 || Math.Abs(menu.Top - buttonMenu.Top) > 1)
+                        throw new InvalidDataException("Right-clicking Isla before the badge appears must still align with the toolbar menu button");
+                    menu.Close();
+
+                    var savedCounter = inputCounter;
+                    try
+                    {
+                        badge.Hide();
+                        inputCounter = null;
+                        OpenPetMenu();
+                        if (!inputMenuOpen || menu == null || !menu.IsVisible ||
+                            Math.Abs(menu.Top - buttonMenu.Top) > 1.5)
+                            throw new InvalidDataException("Right-clicking Isla without counter data must still match the toolbar button height");
+                        menu.Close();
+                    }
+                    finally
+                    {
+                        inputCounter = savedCounter;
+                        EnsureInputBadgeReady();
+                    }
                 }
                 finally { badge.MenuRequested -= OpenInputMenu; }
                 UpdateInputBadge(false, 20);

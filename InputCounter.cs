@@ -312,10 +312,10 @@ namespace IslaDesktop
             AutomationProperties.SetName(this, "键鼠计数与功能菜单");
             menuButton.Click += delegate
             {
-                var anchor = menuButton.PointToScreen(new Point(menuButton.ActualWidth, 0));
+                var anchor = MenuAnchor();
                 var request = MenuRequested;
-                if (request != null)
-                    request(new System.Drawing.Point((int)Math.Round(anchor.X), (int)Math.Round(anchor.Y - 2)));
+                if (anchor.HasValue && request != null)
+                    request(anchor.Value);
             };
             SourceInitialized += delegate
             {
@@ -394,6 +394,40 @@ namespace IslaDesktop
                 if (Owner == null) Owner = pet;
                 Show();
             }
+        }
+
+        internal System.Drawing.Point? MenuAnchor()
+        {
+            if (!IsVisible || PresentationSource.FromVisual(menuButton) == null) return null;
+            UpdateLayout();
+            var anchor = menuButton.PointToScreen(new Point(menuButton.ActualWidth, 0));
+            return new System.Drawing.Point((int)Math.Round(anchor.X), (int)Math.Round(anchor.Y - 2));
+        }
+
+        internal Size MeasureSize(Rect? taskbar = null)
+        {
+            double scale = taskbar.HasValue ? Math.Min(1, taskbar.Value.Height / ToolbarHeight) : 1;
+            if (layoutScale != scale)
+            {
+                layoutScale = scale;
+                frame.LayoutTransform = new ScaleTransform(scale, scale);
+            }
+            frame.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return frame.DesiredSize;
+        }
+
+        internal static Point? ExpectedMenuAnchor(Rect character, double feetCenter, Rect workArea, Rect? taskbar,
+            double scaleY, Size? measuredSize = null)
+        {
+            double scale = taskbar.HasValue ? Math.Min(1, taskbar.Value.Height / ToolbarHeight) : 1;
+            Size size = measuredSize.HasValue && measuredSize.Value.Width > 0 && measuredSize.Value.Height > 0
+                ? measuredSize.Value
+                : new Size(105 * scale, ToolbarHeight * scale);
+            Point? position = taskbar.HasValue
+                ? FindTaskbarPosition(character, taskbar.Value, size)
+                : FindPosition(character, feetCenter, workArea, size, null);
+            if (!position.HasValue) return null;
+            return new Point(position.Value.X + size.Width - scale, position.Value.Y + scale - 2 / scaleY);
         }
 
         internal void SetOpacity(double opacity)
