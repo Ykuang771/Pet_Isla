@@ -21,6 +21,7 @@ try {
     $extra = Join-Path $PSScriptRoot 'art\extra.png'
     $finish = Join-Path $PSScriptRoot 'art\finish.png'
     $walkCycle = Join-Path $PSScriptRoot 'art\walk-cycle.png'
+    $patCycle = Join-Path $PSScriptRoot 'art\pat-cycle.png'
     $turnToWalk = Join-Path $PSScriptRoot 'art\turn-to-walk.png'
     $seatCels = Join-Path $PSScriptRoot 'art\seat-cels.png'
     $seatManifest = Join-Path $PSScriptRoot 'art\seat-cels.csv'
@@ -37,9 +38,9 @@ try {
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
     $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'PetMenu.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
-        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+        'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkCycle.cs', 'PatCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
-    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" @sources
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$patCycle,PatCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
     $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) {

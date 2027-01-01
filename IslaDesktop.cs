@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.42.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.43.0")]
 
 namespace IslaDesktop
 {
@@ -492,8 +492,8 @@ namespace IslaDesktop
             var frame = character.Source as DrawingImage;
             if (frame == null || idleStage.Visibility == Visibility.Visible) return window;
 
-            // Standing blinks layer drawings across the full canvas. The standing feet stay fixed.
-            if (activity == Activity.Idle || partyCount != 0) frame = motion.At(Pose.Idle, Pose.Idle, 0);
+            // Standing blinks and head-pat keep the standing feet fixed.
+            if (activity == Activity.Idle || activity == Activity.Pat || partyCount != 0) frame = motion.At(Pose.Idle, Pose.Idle, 0);
             Rect bounds = MotionFrames.VisibleBounds(frame);
             if (badgeFeetFrame != frame)
             {
@@ -863,6 +863,33 @@ namespace IslaDesktop
             DrawStandingIdle(4.17);
             if (character.Source != standingNeutral)
                 throw new InvalidDataException("Standing breath must return to the floor rest entry frame");
+
+            double patBaseScale = displayScale;
+            double patIdleFeet;
+            var patIdleBounds = InputBadgeCharacterBounds(out patIdleFeet);
+            Pat();
+            if (activity != Activity.Pat)
+                throw new InvalidDataException("Standing head-pat must enter Activity.Pat");
+            foreach (double sample in new[] { 0.0, 0.8, 1.8, PatCycle.Duration - 0.02 })
+            {
+                since = clock.Elapsed.TotalSeconds - sample;
+                Tick();
+                double patFeet;
+                var patBounds = InputBadgeCharacterBounds(out patFeet);
+                if (activity != Activity.Pat || character.Source != motion.PatAt(sample) ||
+                    Math.Abs(displayScale - patBaseScale) > 1e-6 ||
+                    Math.Abs(patBounds.Top - patIdleBounds.Top) > 1 || Math.Abs(patBounds.Bottom - patIdleBounds.Bottom) > 1)
+                    throw new InvalidDataException("Standing pat must play 28fps sequence with zero scale or badge shift at " + sample);
+            }
+            if (motion.PatAt(1.2) == standingNeutral || motion.PatAt(1.2) == motion.At(Pose.Pat, Pose.Pat, 0))
+                throw new InvalidDataException("Standing pat must use the dedicated multi-frame pat sequence");
+            Pat();
+            if (activity != Activity.Pat || clock.Elapsed.TotalSeconds - since < PatCycle.Duration - 0.5)
+                throw new InvalidDataException("Repeated head clicks during pat must not abruptly restart mid-bow");
+            since = clock.Elapsed.TotalSeconds - (PatCycle.Duration + 0.02);
+            Tick();
+            if (activity != Activity.Idle || character.Source != standingNeutral || Math.Abs(displayScale - patBaseScale) > 1e-6)
+                throw new InvalidDataException("Standing pat must return cleanly to standing idle");
 
             foreach (IdlePerformance scene in Enum.GetValues(typeof(IdlePerformance)))
             {
@@ -1297,9 +1324,11 @@ namespace IslaDesktop
                         Math.Sin(t * Math.PI / .45) * 4, -2 * Math.Abs(Math.Sin(t * Math.PI / .45)));
                     break;
                 case Activity.Pat:
+                    if (t >= PatCycle.Duration) { StartReaction(Activity.Idle); Draw(Pose.Idle, 0, 0); }
+                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.PatAt(t));
+                    break;
                 case Activity.Food:
                     if (t >= 2.4) StartReaction(Activity.Idle);
-                    else if (activity == Activity.Pat) Draw(reactionStart, Pose.Pat, Smooth(t / .24), 0, 0);
                     else if (!servingTea) Draw(reactionStart, Pose.Biscuit, Smooth(t / .24), 0, 0);
                     else if (t < .30) Draw(reactionStart, Pose.Tea, Smooth(t / .30), 0, 0);
                     else if (t < 1.65) Draw(Pose.Tea, Pose.Sip, Smooth((t - .30) / .28), 0, 0);
@@ -1586,7 +1615,8 @@ namespace IslaDesktop
                     Place(root);
                 }
             }
-            else if (activity != Activity.FloorRest) FitOnScreen(activity == Activity.Idle && idleStage.Visibility != Visibility.Visible
+            else if (activity != Activity.FloorRest) FitOnScreen(
+                ((activity == Activity.Idle && idleStage.Visibility != Visibility.Visible) || activity == Activity.Pat)
                 ? motion.At(Pose.Idle, Pose.Idle, 0) : frame);
             drawnPose = progress < .5 ? first : next;
             var mirror = character.RenderTransform as ScaleTransform;
@@ -1615,7 +1645,7 @@ namespace IslaDesktop
 
         private void Pat()
         {
-            if (HasSeat || IsGettingUp || activity == Activity.FloorRest) RecordInput();
+            if (HasSeat || IsGettingUp || activity == Activity.FloorRest || activity == Activity.Pat) RecordInput();
             else StartReaction(Activity.Pat);
             Say("嗯……谢谢。", "pat");
         }

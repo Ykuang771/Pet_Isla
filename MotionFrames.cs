@@ -20,6 +20,7 @@ namespace IslaDesktop
         public static readonly Pose[] SeatPoses = { Pose.Sit, Pose.SitFront, Pose.SitSide };
         private static readonly Pose[] IdleGestures = { Pose.IdleBlink, Pose.IdleLook };
         private const int WalkFrames = WalkCycle.FrameCount;
+        private const int PatFrames = PatCycle.FrameCount;
         private const int WalkIntroSteps = 2;
         private const int StandingFrames = 120;
         private const double StandingPeriod = 4, StandingEyeBoundary = 52;
@@ -28,6 +29,7 @@ namespace IslaDesktop
         private readonly DrawingImage[,] standingBlinks = new DrawingImage[StandingFrames, Steps];
         private readonly DrawingImage[] walkIntro = new DrawingImage[WalkIntroSteps];
         private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
+        private readonly DrawingImage[] patting = new DrawingImage[PatFrames];
         private readonly Dictionary<Pose, SeatedIdleMotion> seatedIdle = new Dictionary<Pose, SeatedIdleMotion>();
         private DrawingImage walkNeutral;
         private readonly Dictionary<string, DrawingImage[]> transitions = new Dictionary<string, DrawingImage[]>();
@@ -69,13 +71,14 @@ namespace IslaDesktop
                     if (At(pair.Item1, pair.Item2, i / (double)Steps) == null)
                         throw new InvalidDataException("Incomplete transition " + Key(pair.Item1, pair.Item2));
             ValidateWalkDrawings();
+            PatCycle.Validate(patting);
             foreach (string name in SeatArtwork.ClipNames)
             {
                 var frames = restSequences[name];
                 if (frames.Length != SeatArtwork.FrameCount(name) || frames.Any(frame => frame == null))
                     throw new InvalidDataException("Incomplete seated animation " + name);
             }
-            return stills.Count + transitions.Values.Sum(frames => frames.Length) + walking.Length + 1 +
+            return stills.Count + transitions.Values.Sum(frames => frames.Length) + walking.Length + patting.Length + 1 +
                 restSequences.Values.Sum(frames => frames.Length);
         }
 
@@ -100,6 +103,13 @@ namespace IslaDesktop
                     if (At(from, to, frame / 120d) != stills[frame < 60 ? from : to])
                         throw new InvalidDataException("Gait must use a complete drawing: " + Key(from, to));
             }
+        }
+
+        public DrawingImage PatAt(double elapsed)
+        {
+            int frame = (int)Math.Floor(Math.Max(0, elapsed) * PatCycle.Fps);
+            if (frame >= PatFrames) frame = PatFrames - 1;
+            return patting[frame];
         }
 
         public DrawingImage WalkingAt(double cycles, double strength)
@@ -345,6 +355,9 @@ namespace IslaDesktop
                 var walkFrames = WalkCycle.LoadFrames();
                 for (int frame = 0; frame < WalkFrames; frame++)
                     WritePng(zip, "stride/" + frame + ".png", walkFrames[frame].Image, SpriteBounds(walkFrames[frame]));
+                var patFrames = PatCycle.LoadFrames();
+                for (int frame = 0; frame < PatFrames; frame++)
+                    WritePng(zip, "pat/" + frame + ".png", patFrames[frame].Image, SpriteBounds(patFrames[frame]));
                 // Bake 2 crisp single-cel intro frames (zero double-exposure ghosting!) that softly ease the trailing ponytail
                 // between standing-idle-v9 and walk #00 while keeping every leg/boot contour 100% solid.
                 var walk0Hi = Raster(walkFrames[0], IdleDensity);
@@ -643,6 +656,10 @@ namespace IslaDesktop
                             if (entry.FullName.StartsWith("stride/", StringComparison.Ordinal))
                             {
                                 bank.walking[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
+                            }
+                            else if (entry.FullName.StartsWith("pat/", StringComparison.Ordinal))
+                            {
+                                bank.patting[int.Parse(Path.GetFileNameWithoutExtension(entry.Name))] = Drawing(original, bounds);
                             }
                             else if (entry.FullName.StartsWith("seated/", StringComparison.Ordinal))
                             {
