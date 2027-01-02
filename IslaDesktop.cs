@@ -118,7 +118,6 @@ namespace IslaDesktop
         public IslaWindow(MotionFrames motion, Planner planner, bool interactive)
         {
             this.motion = motion;
-            celebration.Register(motion);
             this.planner = planner;
             this.interactive = interactive;
             Title = PetName;
@@ -228,6 +227,7 @@ namespace IslaDesktop
                 planner.Tick(DateTime.UtcNow);
                 if (inputCounter != null) { inputCounter.Update(); milestones.Observe(inputCounter.Total); }
                 if (plans != null) plans.UpdateClock();
+                motion.EvictIdle();
             };
             Closed += delegate
             {
@@ -1306,6 +1306,8 @@ namespace IslaDesktop
             if (frame == null)
             {
                 partyCount = 0;
+                celebration.Release();
+                MotionFrames.TrimMemory();
                 standingInput = now;
                 if (seated) seatedRest.Reset(now);
                 return false;

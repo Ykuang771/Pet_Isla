@@ -8,11 +8,15 @@ namespace IslaDesktop
     internal sealed class SeatedIdleMotion
     {
         public const double BreathSeconds = 4.8, KickSeconds = 2.8, NodSeconds = 1.05;
-        private const int Padding = 12, BreathFrames = 144;
+        private const int Padding = 12, BreathFrames = 144, BreathCacheCap = 8;
         private readonly DrawingImage still;
-        private readonly DrawingImage[] breaths;
+        private readonly int breathCount;
+        private readonly int[] breathCacheSteps = new int[BreathCacheCap];
+        private readonly DrawingImage[] breathCacheFrames = new DrawingImage[BreathCacheCap];
+        private int breathCacheCursor;
         private readonly byte[][] kicks, blinks;
         private readonly byte[] neutral;
+        private readonly byte[] scratch;
         private readonly int width, height, stride, movingRows;
         private readonly bool front, quarter;
         private readonly Displacement[] weights;
@@ -25,7 +29,8 @@ namespace IslaDesktop
             front = pose == Pose.SitFront;
             quarter = pose == Pose.Sit;
             // A 3.6-second half-side cycle gets one exposure per 60 Hz tick.
-            breaths = new DrawingImage[quarter ? 216 : BreathFrames];
+            breathCount = quarter ? 216 : BreathFrames;
+            for (int i = 0; i < BreathCacheCap; i++) breathCacheSteps[i] = -1;
             var drawing = Pixels(still);
             var source = (BitmapSource)drawing.ImageSource;
             double scale = drawing.Rect.Width / source.PixelWidth;
@@ -36,6 +41,7 @@ namespace IslaDesktop
             Bounds = new Rect(drawing.Rect.X - Padding * scale, drawing.Rect.Y - Padding * scale, width * scale, height * scale);
 
             neutral = ReadCel(drawing);
+            scratch = new byte[neutral.Length];
             kicks = new byte[kickCels.Length + 1][];
             kicks[0] = neutral;
             for (int i = 0; i < kickCels.Length; i++) kicks[i + 1] = ReadCel(Pixels(kickCels[i]));
@@ -49,17 +55,37 @@ namespace IslaDesktop
             for (int y = 0; y < movingRows; y++)
                 for (int x = 0; x < width; x++)
                     weights[y * width + x] = new Displacement(x - Padding, y - Padding, pose);
-            breaths[0] = still;
+        }
+
+        private DrawingImage FindCachedBreath(int step)
+        {
+            if (step == 0) return still;
+            for (int i = 0; i < BreathCacheCap; i++)
+                if (breathCacheSteps[i] == step) return breathCacheFrames[i];
+            return null;
+        }
+
+        private void CacheBreath(int step, DrawingImage frame)
+        {
+            if (step == 0) return;
+            for (int i = 0; i < BreathCacheCap; i++)
+                if (breathCacheSteps[i] == step) { breathCacheFrames[i] = frame; return; }
+            breathCacheSteps[breathCacheCursor] = step;
+            breathCacheFrames[breathCacheCursor] = frame;
+            breathCacheCursor = (breathCacheCursor + 1) % BreathCacheCap;
         }
 
         public DrawingImage At(double phase, SeatGesture accent, double progress, double breathStrength)
         {
             if (front && accent != SeatGesture.Blink) accent = SeatGesture.None;
-            int step = (int)Math.Round(phase * breaths.Length) % breaths.Length;
-            if (accent == SeatGesture.None && breathStrength == 1 && breaths[step] != null)
-                return breaths[step];
+            int step = (int)Math.Round(phase * breathCount) % breathCount;
+            if (accent == SeatGesture.None && breathStrength == 1)
+            {
+                var cached = FindCachedBreath(step);
+                if (cached != null) return cached;
+            }
             double breathAmount = Ease(breathStrength);
-            double radians = 2 * Math.PI * step / breaths.Length;
+            double radians = 2 * Math.PI * step / breathCount;
             double chest = (.5 - .5 * Math.Cos(radians)) * breathAmount;
             double trailingHair = chest * .55 + .225 * (Math.Cos(.82) - Math.Cos(radians - .82)) * breathAmount;
             double otherTail = chest * .55 + .225 * (Math.Cos(1.02) - Math.Cos(radians - 1.02)) * breathAmount;
@@ -103,9 +129,14 @@ namespace IslaDesktop
             if (breathingOnly)
             {
                 if (chest == 0 && trailingHair == 0 && tuft == 0) return still;
-                if (breathStrength == 1 && breaths[step] != null) return breaths[step];
+                if (breathStrength == 1)
+                {
+                    var cached = FindCachedBreath(step);
+                    if (cached != null) return cached;
+                }
             }
-            var pixels = (byte[])source.Clone();
+            var pixels = scratch;
+            Buffer.BlockCopy(source, 0, pixels, 0, source.Length);
             double armShift = shoulder * (nod ? 2.4 : 4.0);
             double armLift = shoulder * (nod ? 2.3 : 3.9);
             double hairEnvelope = quarter ? .18 + .82 * chest : 1;
@@ -132,8 +163,9 @@ namespace IslaDesktop
             }
             if (nearKnee != 0 || farKnee != 0) DrawQuarterKick(pixels, nearKnee, farKnee);
             var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
+            bitmap.Freeze();
             var frame = MotionFrames.Drawing(bitmap, Bounds);
-            if (breathingOnly && breathStrength == 1) breaths[step] = frame;
+            if (breathingOnly && breathStrength == 1) CacheBreath(step, frame);
             return frame;
         }
 

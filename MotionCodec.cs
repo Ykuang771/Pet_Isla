@@ -42,6 +42,39 @@ namespace IslaDesktop
         public bool Contains(string name) { return index.ContainsKey(name); }
         public int EntryLength(string name) { return index[name].Length; }
 
+        public byte[] ReadRange(string name, int subOffset, int subLength)
+        {
+            Entry e;
+            if (!index.TryGetValue(name, out e)) throw new InvalidDataException("Missing pack entry: " + name);
+            if (subOffset < 0 || subLength < 0 || subOffset + subLength > e.Length)
+                throw new InvalidDataException("Range out of bounds for " + name);
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
+            {
+                if (s == null) throw new InvalidDataException("Missing resource: " + resourceName);
+                s.Position = e.Offset + subOffset;
+                var buf = new byte[subLength];
+                int r = 0;
+                while (r < subLength)
+                {
+                    int n = s.Read(buf, r, subLength - r);
+                    if (n <= 0) throw new EndOfStreamException(name);
+                    r += n;
+                }
+                return buf;
+            }
+        }
+
+        public Stream OpenEntryStream(string name, out int length)
+        {
+            Entry e;
+            if (!index.TryGetValue(name, out e)) throw new InvalidDataException("Missing pack entry: " + name);
+            var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
+            if (s == null) throw new InvalidDataException("Missing resource: " + resourceName);
+            s.Position = e.Offset;
+            length = e.Length;
+            return s;
+        }
+
         public byte[] Read(string name)
         {
             Entry e;
@@ -654,10 +687,59 @@ namespace IslaDesktop
             }
         }
 
+        public static MotionClipFrame DecodeFirstFrameRaw(MotionPack pack, string entryName)
+        {
+            int entryLen;
+            using (var s = pack.OpenEntryStream(entryName, out entryLen))
+            using (var br = new BinaryReader(s))
+            {
+                if (br.ReadUInt32() != Magic) throw new InvalidDataException("Bad clip magic");
+                byte ver = br.ReadByte();
+                if (ver != 1) throw new InvalidDataException("Unsupported clip version " + ver);
+                byte flags = br.ReadByte();
+                bool temporal = (flags & FlagTemporal) != 0;
+                int count = br.ReadUInt16();
+                if (count < 1) throw new InvalidDataException("Empty clip " + entryName);
+                br.ReadUInt16(); // keyInterval
+                int uw = br.ReadUInt16(), uh = br.ReadUInt16();
+                br.ReadSingle(); br.ReadSingle();
+                var b0 = new Rect(br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble());
+                int w0 = br.ReadUInt16(), h0 = br.ReadUInt16();
+                for (int i = 1; i < count; i++) { br.ReadDouble(); br.ReadDouble(); br.ReadDouble(); br.ReadDouble(); br.ReadUInt16(); br.ReadUInt16(); }
+                if (temporal)
+                {
+                    int chunks = br.ReadUInt16();
+                    int len0 = br.ReadInt32();
+                    for (int ci = 1; ci < chunks; ci++) br.ReadInt32();
+                    var chunk0 = br.ReadBytes(len0);
+                    int pxCount = uw * uh;
+                    var planar = new byte[pxCount * 4];
+                    var plane = new byte[pxCount];
+                    using (var cms = new MemoryStream(chunk0, false))
+                    using (var ds = new DeflateStream(cms, CompressionMode.Decompress))
+                        ReadPlanarPaeth(ds, planar, uw, uh, plane);
+                    var px = new byte[pxCount * 4];
+                    FromSubGreenPlanar(planar, px, pxCount);
+                    return new MotionClipFrame(px, uw, uh, b0);
+                }
+                else
+                {
+                    int pxCount = w0 * h0;
+                    var planar = new byte[pxCount * 4];
+                    var plane = new byte[pxCount];
+                    using (var ds = new DeflateStream(s, CompressionMode.Decompress, true))
+                        ReadPlanarPaeth(ds, planar, w0, h0, plane);
+                    var px = new byte[pxCount * 4];
+                    FromSubGreenPlanar(planar, px, pxCount);
+                    return new MotionClipFrame(px, w0, h0, b0);
+                }
+            }
+        }
+
         internal sealed class StreamingClip : IDisposable
         {
-            private readonly Func<byte[]> loadBlob;
-            private byte[] blob;
+            private readonly MotionPack pack;
+            private readonly string entryName;
             private PixelFormat fmt;
             private bool temporal;
             private int count, keyInterval, uw, uh;
@@ -674,17 +756,22 @@ namespace IslaDesktop
             private DrawingImage[] fallbackAll;
 
             public int FrameCount { get { EnsureHeader(); return count; } }
-            public bool IsLoaded { get { return blob != null || fallbackAll != null; } }
+            public bool IsLoaded { get { return activeChunk >= 0 || planar != null || fallbackAll != null || currentImage != null; } }
 
-            public StreamingClip(Func<byte[]> loadBlob) { this.loadBlob = loadBlob; }
+            public StreamingClip(MotionPack pack, string entryName)
+            {
+                this.pack = pack;
+                this.entryName = entryName;
+            }
 
             private void EnsureHeader()
             {
                 if (bounds != null) return;
-                byte[] data = blob ?? loadBlob();
-                using (var ms = new MemoryStream(data, false))
-                using (var br = new BinaryReader(ms))
+                int entryLen;
+                using (var s = pack.OpenEntryStream(entryName, out entryLen))
+                using (var br = new BinaryReader(s))
                 {
+                    long startPos = s.Position;
                     if (br.ReadUInt32() != Magic) throw new InvalidDataException("Bad clip magic");
                     br.ReadByte();
                     byte flags = br.ReadByte();
@@ -708,7 +795,7 @@ namespace IslaDesktop
                         chunkLengths = new int[chunks];
                         chunkOffsets = new int[chunks];
                         for (int ci = 0; ci < chunks; ci++) chunkLengths[ci] = br.ReadInt32();
-                        int off = (int)ms.Position;
+                        int off = (int)(s.Position - startPos);
                         for (int ci = 0; ci < chunks; ci++) { chunkOffsets[ci] = off; off += chunkLengths[ci]; }
                     }
                 }
@@ -723,11 +810,10 @@ namespace IslaDesktop
 
                 if (!temporal)
                 {
-                    if (fallbackAll == null) fallbackAll = DecodeAllDrawings(loadBlob());
+                    if (fallbackAll == null) fallbackAll = DecodeAllDrawings(pack.Read(entryName));
                     return fallbackAll[index];
                 }
 
-                if (blob == null) blob = loadBlob();
                 int targetChunk = index / keyInterval;
                 int pxCount = uw * uh;
                 if (planar == null)
@@ -742,7 +828,9 @@ namespace IslaDesktop
                     CloseStream();
                     activeChunk = targetChunk;
                     currentIndex = targetChunk * keyInterval - 1;
-                    chunkMs = new MemoryStream(blob, chunkOffsets[targetChunk], chunkLengths[targetChunk], false);
+                    // Read ONLY the single ~0.9 MB chunk from the memory-mapped PE resource!
+                    byte[] chunkBytes = pack.ReadRange(entryName, chunkOffsets[targetChunk], chunkLengths[targetChunk]);
+                    chunkMs = new MemoryStream(chunkBytes, false);
                     chunkDs = new DeflateStream(chunkMs, CompressionMode.Decompress);
                 }
 
@@ -771,7 +859,6 @@ namespace IslaDesktop
             public void Release()
             {
                 CloseStream();
-                blob = null;
                 planar = null;
                 plane = null;
                 pixelScratch = null;

@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Runtime;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -26,25 +29,52 @@ namespace IslaDesktop
         private const int StandingFrames = 120;
         private const double StandingPeriod = 4, StandingEyeBoundary = 52;
         private const double NearEyeX = 89.88, NearEyeY = 46.3, FarEyeX = 98.68, FarEyeY = 46.0;
-        private readonly DrawingImage[] standing = new DrawingImage[StandingFrames];
-        private readonly DrawingImage[,] standingBlinks = new DrawingImage[StandingFrames, Steps];
-        private byte[] standingIdleCrop, standingInhaleCrop;
+        private const int StandingCacheCap = 4;
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minSize, IntPtr maxSize);
+
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private double Now { get { return clock.Elapsed.TotalSeconds; } }
+
+        private byte[] standingIdleCrop, standingInhaleCrop, standingScratch;
         private int standingCropLeft, standingCropTop, standingCropW, standingCropH;
+        private readonly int[] standingCacheKeys = new int[StandingCacheCap];
+        private readonly DrawingImage[] standingCacheImgs = new DrawingImage[StandingCacheCap];
+        private int standingCacheCursor;
+        private readonly int[] blinkCacheKeys = new int[StandingCacheCap];
+        private readonly DrawingImage[] blinkCacheImgs = new DrawingImage[StandingCacheCap];
+        private int blinkCacheCursor;
+        private double standingLastUsed;
+
         internal MotionPack Pack { get; private set; }
-        private readonly DrawingImage[] walkIntro = new DrawingImage[WalkIntroSteps];
-        private readonly DrawingImage[] walking = new DrawingImage[WalkFrames];
-        private readonly DrawingImage[] patting = new DrawingImage[PatFrames];
-        private readonly DrawingImage[] shying = new DrawingImage[ShyFrames];
-        private readonly Dictionary<Pose, SeatedIdleMotion> seatedIdle = new Dictionary<Pose, SeatedIdleMotion>();
+        private readonly HashSet<string> transitionKeys = new HashSet<string>(StringComparer.Ordinal);
         private DrawingImage walkNeutral;
+        private DrawingImage[] walkIntro;
+        private DrawingImage[] walking;
+        private double walkLastUsed;
+
+        private MotionCodec.StreamingClip patStream;
+        private MotionCodec.StreamingClip shyStream;
+        private double patLastUsed, shyLastUsed;
+
+        private readonly Dictionary<Pose, SeatedIdleMotion> seatedIdle = new Dictionary<Pose, SeatedIdleMotion>();
+        private readonly Dictionary<Pose, double> seatedIdleLastUsed = new Dictionary<Pose, double>();
         private readonly Dictionary<string, DrawingImage[]> transitions = new Dictionary<string, DrawingImage[]>();
+        private readonly Dictionary<string, double> transitionsLastUsed = new Dictionary<string, double>();
         private readonly Dictionary<Pose, DrawingImage> stills = new Dictionary<Pose, DrawingImage>();
+        private readonly Dictionary<Pose, double> stillsLastUsed = new Dictionary<Pose, double>();
         private readonly Dictionary<string, DrawingImage[]> restSequences = new Dictionary<string, DrawingImage[]>();
-        private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
+        private readonly Dictionary<string, double> restSeqLastUsed = new Dictionary<string, double>();
+        private readonly Dictionary<Pose, Rect> seatedBounds = new Dictionary<Pose, Rect>();
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
-        private DrawingImage[] floorPlay;
         private Rect[] floorClearance;
         private SleepMotion sleep;
+        private double sleepLastUsed;
+        private double lastTrimTime = -100;
+
         public Rect FloorRestBounds { get { return floorClearance[floorClearance.Length - 1]; } }
         public Rect WalkingBounds { get; private set; }
 
@@ -63,49 +93,169 @@ namespace IslaDesktop
 
         public bool Connects(Pose a, Pose b)
         {
-            return a == b || UsesCompleteDrawing(a, b) || transitions.ContainsKey(Key(a, b)) || transitions.ContainsKey(Key(b, a));
+            return a == b || UsesCompleteDrawing(a, b) || transitionKeys.Contains(Key(a, b)) || transitionKeys.Contains(Key(b, a));
+        }
+
+        private DrawingImage GetStill(Pose pose)
+        {
+            DrawingImage img;
+            if (stills.TryGetValue(pose, out img))
+            {
+                if (pose != Pose.Idle) stillsLastUsed[pose] = Now;
+                return img;
+            }
+            if (pose == Pose.Lie)
+                img = sleep != null ? sleep.Rest : SleepMotion.LoadRestOnly(Pack);
+            else
+                img = MotionCodec.DecodeAllDrawings(Pack.Read("still/" + pose))[0];
+            stills[pose] = img;
+            if (pose != Pose.Idle) stillsLastUsed[pose] = Now;
+            return img;
+        }
+
+        private DrawingImage[] GetTransition(string key)
+        {
+            DrawingImage[] frames;
+            if (!transitions.TryGetValue(key, out frames))
+            {
+                frames = MotionCodec.DecodeAllDrawings(Pack.Read("trans/" + key));
+                transitions[key] = frames;
+            }
+            transitionsLastUsed[key] = Now;
+            return frames;
+        }
+
+        private DrawingImage[] GetRestSequence(string clip)
+        {
+            DrawingImage[] frames;
+            if (!restSequences.TryGetValue(clip, out frames))
+            {
+                frames = MotionCodec.DecodeAllDrawings(Pack.Read("seated/" + clip));
+                restSequences[clip] = frames;
+            }
+            restSeqLastUsed[clip] = Now;
+            return frames;
+        }
+
+        private SeatedIdleMotion GetSeatedIdle(Pose pose)
+        {
+            SeatedIdleMotion idle;
+            if (!seatedIdle.TryGetValue(pose, out idle))
+            {
+                if (pose == Pose.SitSide)
+                {
+                    var kicks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Kick-SitSide"));
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Blink-SitSide"));
+                    idle = new SeatedIdleMotion(Pose.SitSide, GetStill(Pose.SitSide), kicks, blinks);
+                }
+                else if (pose == Pose.SitFront)
+                {
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/idle-SitFront"));
+                    idle = new SeatedIdleMotion(Pose.SitFront, GetStill(Pose.SitFront), new DrawingImage[0], blinks);
+                }
+                else
+                {
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Blink-Sit"));
+                    idle = new SeatedIdleMotion(Pose.Sit, GetStill(Pose.Sit), new DrawingImage[0], blinks);
+                }
+                seatedIdle[pose] = idle;
+            }
+            seatedIdleLastUsed[pose] = Now;
+            return idle;
+        }
+
+        private SleepMotion GetSleep()
+        {
+            if (sleep == null)
+                sleep = new SleepMotion(Pack, GetStill(Pose.Lie));
+            sleepLastUsed = Now;
+            return sleep;
+        }
+
+        private void EnsureWalkLoaded()
+        {
+            if (walking == null) walking = MotionCodec.DecodeAllDrawings(Pack.Read("stride"));
+            if (walkIntro == null) walkIntro = MotionCodec.DecodeAllDrawings(Pack.Read("walk-intro"));
+            walkLastUsed = Now;
         }
 
         public int Validate()
         {
+            int total = 0;
             foreach (Pose pose in Enum.GetValues(typeof(Pose)))
-                if (!stills.ContainsKey(pose)) throw new InvalidDataException("Missing key drawing " + pose);
+            {
+                if (GetStill(pose) == null) throw new InvalidDataException("Missing key drawing " + pose);
+                total++;
+            }
+            var countedTrans = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in Pairs())
+            {
                 for (int i = 1; i < Steps; i++)
                     if (At(pair.Item1, pair.Item2, i / (double)Steps) == null)
                         throw new InvalidDataException("Incomplete transition " + Key(pair.Item1, pair.Item2));
+                string k1 = Key(pair.Item1, pair.Item2), k2 = Key(pair.Item2, pair.Item1);
+                if (!UsesCompleteDrawing(pair.Item1, pair.Item2) && countedTrans.Add(transitionKeys.Contains(k1) ? k1 : k2))
+                    total += Steps - 1;
+            }
             ValidateWalkDrawings();
-            PatCycle.Validate(patting);
-            ShyCycle.Validate(shying);
+            total += WalkFrames + 1;
+
+            var patAll = new DrawingImage[PatFrames];
+            for (int i = 0; i < PatFrames; i++) patAll[i] = patStream.GetFrame(i);
+            PatCycle.Validate(patAll);
+            total += PatFrames;
+
+            var shyAll = new DrawingImage[ShyFrames];
+            for (int i = 0; i < ShyFrames; i++) shyAll[i] = shyStream.GetFrame(i);
+            ShyCycle.Validate(shyAll);
+            total += ShyFrames;
+
             foreach (string name in SeatArtwork.ClipNames)
             {
-                var frames = restSequences[name];
+                var frames = GetRestSequence(name);
                 if (frames.Length != SeatArtwork.FrameCount(name) || frames.Any(frame => frame == null))
                     throw new InvalidDataException("Incomplete seated animation " + name);
+                total += frames.Length;
             }
-            return stills.Count + transitions.Values.Sum(frames => frames.Length) + walking.Length + patting.Length + shying.Length + 1 +
-                restSequences.Values.Sum(frames => frames.Length);
+            var pr = GetRestSequence("party-rise");
+            if (pr.Length != 2 || pr.Any(f => f == null)) throw new InvalidDataException("Incomplete party-rise");
+            total += pr.Length;
+            var fr = GetRestSequence("floor-redraw");
+            if (fr.Length != 13 || fr.Any(f => f == null)) throw new InvalidDataException("Incomplete floor-redraw");
+            total += fr.Length;
+            foreach (var pose in SeatPoses)
+            {
+                var sr = GetRestSequence("seat-recline-" + pose);
+                if (sr.Length != 20 || sr.Any(f => f == null)) throw new InvalidDataException("Incomplete seat-recline-" + pose);
+                total += sr.Length;
+            }
+            // Validate SleepMotion & release temporary validation caches so post-Validate RAM stays lean.
+            if (GetSleep().Rest == null) throw new InvalidDataException("Incomplete sleep motion");
+            EvictAll(false);
+            return total;
         }
 
         private void ValidateWalkDrawings()
         {
+            EnsureWalkLoaded();
             WalkCycle.Validate(walking);
             if (walkIntro.Any(frame => frame == null)) throw new InvalidDataException("Missing walk intro frame");
             if (walkNeutral == null) throw new InvalidDataException("Missing neutral walk drawing");
             for (int i = 0; i < Walk.Length; i++)
             {
                 var pose = Walk[i];
-                var bounds = VisibleBounds(stills[pose]);
+                var bounds = VisibleBounds(GetStill(pose));
                 if (Math.Abs(bounds.Bottom - AnchorY) > 3.5 || bounds.Height < 135)
                     throw new InvalidDataException("Unregistered walk drawing " + pose);
             }
-            foreach (var from in stills.Keys)
-            foreach (var to in stills.Keys)
+            var allPoses = (Pose[])Enum.GetValues(typeof(Pose));
+            foreach (var from in allPoses)
+            foreach (var to in allPoses)
             {
                 if (!UsesWalkDrawing(from, to)) continue;
-                if (transitions.ContainsKey(Key(from, to))) throw new InvalidDataException("Unexpected gait morph " + Key(from, to));
+                if (transitionKeys.Contains(Key(from, to))) throw new InvalidDataException("Unexpected gait morph " + Key(from, to));
                 for (int frame = 0; frame <= 120; frame++)
-                    if (At(from, to, frame / 120d) != stills[frame < 60 ? from : to])
+                    if (At(from, to, frame / 120d) != GetStill(frame < 60 ? from : to))
                         throw new InvalidDataException("Gait must use a complete drawing: " + Key(from, to));
             }
         }
@@ -114,19 +264,22 @@ namespace IslaDesktop
         {
             int frame = (int)Math.Floor(Math.Max(0, elapsed) * PatCycle.Fps);
             if (frame >= PatFrames) frame = PatFrames - 1;
-            return patting[frame];
+            patLastUsed = Now;
+            return patStream.GetFrame(frame);
         }
 
         public DrawingImage ShyAt(double elapsed)
         {
             int frame = (int)Math.Floor(Math.Max(0, elapsed) * ShyCycle.Fps);
             if (frame >= ShyFrames) frame = ShyFrames - 1;
-            return shying[frame];
+            shyLastUsed = Now;
+            return shyStream.GetFrame(frame);
         }
 
         public DrawingImage WalkingAt(double cycles, double strength)
         {
             if (strength <= 0) return walkNeutral;
+            EnsureWalkLoaded();
             double phase = cycles - Math.Floor(cycles);
             int frame = (int)Math.Round(phase * WalkFrames) % WalkFrames;
             if (strength >= 1) return walking[frame];
@@ -142,46 +295,50 @@ namespace IslaDesktop
 
         public DrawingImage SeatEntryAt(Pose pose, double progress)
         {
-            var frames = restSequences["entry-" + pose];
+            var frames = GetRestSequence("entry-" + pose);
             int index = (int)(Math.Max(0, progress) * frames.Length);
-            return index < frames.Length ? frames[index] : stills[pose];
+            return index < frames.Length ? frames[index] : GetStill(pose);
         }
 
         // Turn while the knees are still bent. The walking pivot bends them again.
         internal DrawingImage PartyRiseAt(Pose pose, double progress)
         {
             if (progress < .64) return SeatEntryAt(pose,1-progress/.96);
-            if (progress < .76) return restSequences["party-rise"][1];
-            return restSequences["party-rise"][0];
+            var pr = GetRestSequence("party-rise");
+            if (progress < .76) return pr[1];
+            return pr[0];
         }
 
         public DrawingImage UprightTurnAt(double progress)
         {
             double normalized = Math.Max(0, Math.Min(1, progress / .28));
-            return CelAt(restSequences["upright-turn"], normalized);
+            return CelAt(GetRestSequence("upright-turn"), normalized);
         }
 
         public DrawingImage At(Pose a, Pose b, double t)
         {
-            if (UsesCompleteDrawing(a, b)) return stills[t < .5 ? a : b];
+            if (UsesCompleteDrawing(a, b)) return GetStill(t < .5 ? a : b);
             int frame = (int)Math.Round(Math.Max(0, Math.Min(1, t)) * Steps);
-            if (a == b || frame == 0) return stills[a];
-            if (frame == Steps) return stills[b];
-            DrawingImage[] frames;
-            if (transitions.TryGetValue(Key(a, b), out frames)) return frames[frame - 1];
-            if (transitions.TryGetValue(Key(b, a), out frames)) return frames[Steps - frame - 1];
-            throw new InvalidDataException("Missing motion " + Key(a, b));
+            if (a == b || frame == 0) return GetStill(a);
+            if (frame == Steps) return GetStill(b);
+            string k1 = Key(a, b);
+            if (transitionKeys.Contains(k1)) return GetTransition(k1)[frame - 1];
+            string k2 = Key(b, a);
+            if (transitionKeys.Contains(k2)) return GetTransition(k2)[Steps - frame - 1];
+            throw new InvalidDataException("Missing motion " + k1);
         }
 
         public DrawingImage StandingAt(double time, double blink)
         {
+            standingLastUsed = Now;
             double phase = Math.Max(0, time) % StandingPeriod;
             int frame = (int)(phase * StandingFrames / StandingPeriod);
-            DrawingImage body;
+            DrawingImage body = null;
             if (frame == 0) body = stills[Pose.Idle];
             else
             {
-                body = standing[frame];
+                for (int i = 0; i < StandingCacheCap; i++)
+                    if (standingCacheKeys[i] == frame && standingCacheImgs[i] != null) { body = standingCacheImgs[i]; break; }
                 if (body == null)
                 {
                     double ft = frame * StandingPeriod / StandingFrames;
@@ -190,22 +347,26 @@ namespace IslaDesktop
                     if (chest <= 0 && hair <= 0) body = stills[Pose.Idle];
                     else
                     {
-                        var px = StandingBreathCropped(standingIdleCrop, standingInhaleCrop,
+                        if (standingScratch == null) standingScratch = new byte[standingIdleCrop.Length];
+                        StandingBreathCropped(standingIdleCrop, standingInhaleCrop, standingScratch,
                             standingCropLeft, standingCropTop, standingCropW, standingCropH, chest, hair);
                         var bmp = BitmapSource.Create(standingCropW, standingCropH, 96 * IdleDensity, 96 * IdleDensity,
-                            PixelFormats.Pbgra32, null, px, standingCropW * 4);
+                            PixelFormats.Pbgra32, null, standingScratch, standingCropW * 4);
                         bmp.Freeze();
                         body = Drawing(bmp, new Rect(standingCropLeft / (double)IdleDensity, standingCropTop / (double)IdleDensity,
                             bmp.Width, bmp.Height));
                     }
-                    standing[frame] = body;
+                    standingCacheKeys[standingCacheCursor] = frame;
+                    standingCacheImgs[standingCacheCursor] = body;
+                    standingCacheCursor = (standingCacheCursor + 1) % StandingCacheCap;
                 }
             }
             int eye = (int)Math.Round(blink * Steps);
             if (eye == 0) return body;
+            int bk = (frame << 4) | eye;
+            for (int i = 0; i < StandingCacheCap; i++)
+                if (blinkCacheKeys[i] == bk && blinkCacheImgs[i] != null) return blinkCacheImgs[i];
             var eyes = At(Pose.Idle, Pose.IdleBlink, blink);
-            var result = standingBlinks[frame, eye - 1];
-            if (result != null) return result;
             var drawing = new DrawingGroup();
             using (var dc = drawing.Open())
             {
@@ -217,27 +378,24 @@ namespace IslaDesktop
                 dc.DrawImage(body, canvas);
                 dc.Pop();
             }
-            result = new DrawingImage(drawing);
+            var result = new DrawingImage(drawing);
             result.Freeze();
-            standingBlinks[frame, eye - 1] = result;
+            blinkCacheKeys[blinkCacheCursor] = bk;
+            blinkCacheImgs[blinkCacheCursor] = result;
+            blinkCacheCursor = (blinkCacheCursor + 1) % StandingCacheCap;
             return result;
         }
 
-        public Rect SeatedBounds(Pose pose = Pose.Sit)
-        {
-            var bounds = VisibleBounds(stills[pose]);
-            bounds.Offset(-AnchorX, -AnchorY);
-            return bounds;
-        }
+        public Rect SeatedBounds(Pose pose = Pose.Sit) { return seatedBounds[pose]; }
 
         public Rect RestingBounds(Pose pose) { return restBounds[pose]; }
 
         public DrawingImage SeatedAt(Pose pose, SeatedRest rest)
         {
             if (rest.Recline == 1)
-                return sleep.At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow);
+                return GetSleep().At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow);
             if (pose != Pose.Lie && rest.Recline == 0)
-                return seatedIdle[pose].At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
+                return GetSeatedIdle(pose).At(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
             return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
         }
 
@@ -245,7 +403,7 @@ namespace IslaDesktop
         {
             double accentEnd = rest.Accent == SeatGesture.Kick ? Math.Min(1, (Math.Floor(rest.AccentProgress * 3) + 1) / 3) : 1;
             double accentProgress = rest.AccentProgress + (accentEnd - rest.AccentProgress) * progress;
-            return seatedIdle[pose].At(rest.Gesture, rest.Accent, accentProgress, rest.BreathStrength * (1 - progress));
+            return GetSeatedIdle(pose).At(rest.Gesture, rest.Accent, accentProgress, rest.BreathStrength * (1 - progress));
         }
 
         private static DrawingImage CelAt(DrawingImage[] frames, double progress)
@@ -256,14 +414,21 @@ namespace IslaDesktop
         public DrawingImage RestingAt(Pose pose, double recline, double gesture,
             SeatGesture accent = SeatGesture.None, double accentProgress = 0)
         {
-            if (pose == Pose.Lie || recline >= 1) return stills[Pose.Lie];
-            if (recline > 0) return CelAt(reclines[pose], recline);
-            return seatedIdle[pose].At(gesture, accent, accentProgress, 1);
+            if (pose == Pose.Lie || recline >= 1) return GetStill(Pose.Lie);
+            if (recline > 0)
+            {
+                var sr = GetRestSequence("seat-recline-" + pose);
+                int idx = (int)Math.Round(recline * 21);
+                if (idx <= 0) return GetStill(pose);
+                if (idx >= 21) return GetStill(Pose.Lie);
+                return sr[idx - 1];
+            }
+            return GetSeatedIdle(pose).At(gesture, accent, accentProgress, 1);
         }
 
         public DrawingImage FloorSleepAt(SeatedRest rest)
         {
-            return rest.Recline == 1 ? sleep.At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow)
+            return rest.Recline == 1 ? GetSleep().At(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow)
                 : FloorRestingAt(rest.Recline);
         }
 
@@ -271,42 +436,113 @@ namespace IslaDesktop
         {
             int step = FloorStep(progress);
             if (step == 0) return stills[Pose.Idle];
-            if (step >= floorPlay.Length - 1) return stills[Pose.Lie];
-            return floorPlay[step];
+            if (step >= floorClearance.Length - 1) return GetStill(Pose.Lie);
+            return GetRestSequence("floor-redraw")[step - 1];
         }
 
         public Rect FloorClearanceAt(double progress) { return floorClearance[FloorStep(progress)]; }
 
         private int FloorStep(double progress) { return (int)Math.Round(progress * (floorClearance.Length - 1)); }
 
-        private void RegisterRestBounds()
+        public bool EvictIdle(double nowOverride = -1)
         {
-            foreach (var pose in SeatPoses)
+            double now = nowOverride >= 0 ? nowOverride : Now;
+            bool freed = false;
+            const double streamTtl = 6.0;
+            const double clipTtl = 15.0;
+            const double stillTtl = 25.0;
+
+            if (patStream != null && patStream.IsLoaded && now - patLastUsed >= streamTtl)
+            { patStream.Release(); freed = true; }
+            if (shyStream != null && shyStream.IsLoaded && now - shyLastUsed >= streamTtl)
+            { shyStream.Release(); freed = true; }
+            if ((walking != null || walkIntro != null) && now - walkLastUsed >= clipTtl)
+            { walking = null; walkIntro = null; freed = true; }
+            if (sleep != null && now - sleepLastUsed >= clipTtl)
+            { sleep = null; freed = true; }
+
+            if (now - standingLastUsed >= clipTtl)
             {
-                var sr = restSequences["seat-recline-" + pose];
-                var bounds = VisibleBounds(stills[pose]);
-                var seq = new DrawingImage[22];
-                seq[0] = stills[pose];
-                for (int k = 0; k < 20; k++) seq[k + 1] = sr[k];
-                seq[21] = sleep.Rest;
-                reclines.Add(pose, seq);
-                foreach (var frame in seq)
-                    bounds.Union(VisibleBounds(frame));
-                bounds.Union(seatedIdle[pose].Bounds);
-                bounds.Union(sleep.Bounds);
-                bounds.Offset(-AnchorX, -AnchorY);
-                restBounds.Add(pose, bounds);
+                for (int i = 0; i < StandingCacheCap; i++)
+                {
+                    if (standingCacheImgs[i] != null) { standingCacheImgs[i] = null; standingCacheKeys[i] = -1; freed = true; }
+                    if (blinkCacheImgs[i] != null) { blinkCacheImgs[i] = null; blinkCacheKeys[i] = -1; freed = true; }
+                }
             }
-            var floorFrames = floorPlay;
-            floorClearance = new Rect[floorFrames.Length];
-            var occupied = VisibleBounds(stills[Pose.Idle]);
-            for (int i = 0; i < floorFrames.Length; i++)
+
+            if (restSequences.Count > 0)
             {
-                occupied.Union(VisibleBounds(floorFrames[i]));
-                if (i == floorFrames.Length - 1) occupied.Union(sleep.Bounds);
-                floorClearance[i] = occupied;
-                floorClearance[i].Offset(-AnchorX, -AnchorY);
+                foreach (var key in restSequences.Keys.ToArray())
+                {
+                    double last;
+                    if (!restSeqLastUsed.TryGetValue(key, out last) || now - last >= clipTtl)
+                    { restSequences.Remove(key); restSeqLastUsed.Remove(key); freed = true; }
+                }
             }
+            if (seatedIdle.Count > 0)
+            {
+                foreach (var key in seatedIdle.Keys.ToArray())
+                {
+                    double last;
+                    if (!seatedIdleLastUsed.TryGetValue(key, out last) || now - last >= clipTtl)
+                    { seatedIdle.Remove(key); seatedIdleLastUsed.Remove(key); freed = true; }
+                }
+            }
+            if (transitions.Count > 0)
+            {
+                foreach (var key in transitions.Keys.ToArray())
+                {
+                    double last;
+                    if (!transitionsLastUsed.TryGetValue(key, out last) || now - last >= clipTtl)
+                    { transitions.Remove(key); transitionsLastUsed.Remove(key); freed = true; }
+                }
+            }
+            if (stills.Count > 1)
+            {
+                foreach (var key in stills.Keys.ToArray())
+                {
+                    if (key == Pose.Idle) continue;
+                    double last;
+                    if (!stillsLastUsed.TryGetValue(key, out last) || now - last >= stillTtl)
+                    { stills.Remove(key); stillsLastUsed.Remove(key); freed = true; }
+                }
+            }
+
+            if (freed && (nowOverride >= 0 || now - lastTrimTime >= 10.0))
+            {
+                lastTrimTime = now;
+                TrimMemory();
+            }
+            return freed;
+        }
+
+        internal void EvictAll(bool trim = true)
+        {
+            if (patStream != null) patStream.Release();
+            if (shyStream != null) shyStream.Release();
+            walking = null;
+            walkIntro = null;
+            sleep = null;
+            restSequences.Clear(); restSeqLastUsed.Clear();
+            seatedIdle.Clear(); seatedIdleLastUsed.Clear();
+            transitions.Clear(); transitionsLastUsed.Clear();
+            foreach (var key in stills.Keys.ToArray())
+                if (key != Pose.Idle) stills.Remove(key);
+            stillsLastUsed.Clear();
+            for (int i = 0; i < StandingCacheCap; i++)
+            {
+                standingCacheImgs[i] = null; standingCacheKeys[i] = -1;
+                blinkCacheImgs[i] = null; blinkCacheKeys[i] = -1;
+            }
+            if (trim) TrimMemory();
+        }
+
+        internal static void TrimMemory()
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Optimized, false);
+            try { SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); }
+            catch { }
         }
 
         public static Rect VisibleBounds(DrawingImage frame)
@@ -512,11 +748,55 @@ namespace IslaDesktop
             add("party/meta", partyMeta);
             add("party/cels", partyBlob);
 
-            // Manifest metadata
+            // Manifest metadata (includes precomputed layout bounds so startup decodes ZERO heavy clips!)
+            var entryMap = entries.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            var walkBounds = idleCropFrame.Bounds;
+            foreach (var r in MotionCodec.ReadHeaderBounds(entryMap["stride"])) walkBounds.Union(r);
+            walkBounds.Union(new Rect(Width - walkBounds.Right, walkBounds.Top, walkBounds.Width, walkBounds.Height));
+
+            var preSeatedBounds = new Rect[SeatPoses.Length];
+            var preRestBounds = new Rect[SeatPoses.Length];
+            for (int pi = 0; pi < SeatPoses.Length; pi++)
+            {
+                var pose = SeatPoses[pi];
+                var sb = SpriteBounds(art[pose]);
+                var sbOffset = sb; sbOffset.Offset(-AnchorX, -AnchorY);
+                preSeatedBounds[pi] = sbOffset;
+
+                var rb = sb;
+                foreach (var r in MotionCodec.ReadHeaderBounds(entryMap["seated/seat-recline-" + pose])) rb.Union(r);
+                rb.Union(SleepMotion.Canvas);
+                // SeatedIdleMotion padded bounds (exact formula matching SeatedIdleMotion constructor)
+                double sScale = sb.Width / art[pose].Image.PixelWidth;
+                int sPadW = (pose == Pose.SitSide ? seated["Kick-SitSide"][0].Image.PixelWidth : art[pose].Image.PixelWidth) + 24;
+                int sPadH = art[pose].Image.PixelHeight + 24;
+                rb.Union(new Rect(sb.X - 12 * sScale, sb.Y - 12 * sScale, sPadW * sScale, sPadH * sScale));
+                rb.Union(SleepMotion.SleepBounds);
+                rb.Offset(-AnchorX, -AnchorY);
+                preRestBounds[pi] = rb;
+            }
+
+            var floorRedrawBounds = MotionCodec.ReadHeaderBounds(entryMap["seated/floor-redraw"]);
+            var preFloorClearance = new Rect[floorRedrawBounds.Length + 2];
+            var fOcc = idleCropFrame.Bounds;
+            for (int i = 0; i < preFloorClearance.Length; i++)
+            {
+                if (i == 0) fOcc.Union(idleCropFrame.Bounds);
+                else if (i <= floorRedrawBounds.Length) fOcc.Union(floorRedrawBounds[i - 1]);
+                else { fOcc.Union(SleepMotion.Canvas); fOcc.Union(SleepMotion.SleepBounds); }
+                var cur = fOcc; cur.Offset(-AnchorX, -AnchorY);
+                preFloorClearance[i] = cur;
+            }
+
             using (var ms = new MemoryStream())
             using (var bw = new BinaryWriter(ms))
             {
+                Action<Rect> writeRect = r => { bw.Write(r.X); bw.Write(r.Y); bw.Write(r.Width); bw.Write(r.Height); };
                 bw.Write(sLeft); bw.Write(sTop); bw.Write(sW); bw.Write(sH);
+                writeRect(walkBounds);
+                for (int pi = 0; pi < SeatPoses.Length; pi++) { writeRect(preSeatedBounds[pi]); writeRect(preRestBounds[pi]); }
+                bw.Write(preFloorClearance.Length);
+                for (int i = 0; i < preFloorClearance.Length; i++) writeRect(preFloorClearance[i]);
                 bw.Write(transKeys.Count);
                 foreach (var tk in transKeys) bw.Write(tk);
                 add("manifest", ms.ToArray());
@@ -701,22 +981,33 @@ namespace IslaDesktop
         public static MotionFrames Load()
         {
             var bank = new MotionFrames();
+            for (int i = 0; i < StandingCacheCap; i++)
+                bank.standingCacheKeys[i] = bank.blinkCacheKeys[i] = -1;
             bank.Pack = MotionPack.Open("Motions.pak");
 
-            string[] transKeys;
             using (var ms = new MemoryStream(bank.Pack.Read("manifest"), false))
             using (var br = new BinaryReader(ms))
             {
+                Func<Rect> readRect = () => new Rect(br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble());
                 bank.standingCropLeft = br.ReadInt32();
                 bank.standingCropTop = br.ReadInt32();
                 bank.standingCropW = br.ReadInt32();
                 bank.standingCropH = br.ReadInt32();
+                bank.WalkingBounds = readRect();
+                for (int pi = 0; pi < SeatPoses.Length; pi++)
+                {
+                    bank.seatedBounds[SeatPoses[pi]] = readRect();
+                    bank.restBounds[SeatPoses[pi]] = readRect();
+                }
+                int fc = br.ReadInt32();
+                bank.floorClearance = new Rect[fc];
+                for (int i = 0; i < fc; i++) bank.floorClearance[i] = readRect();
                 int tc = br.ReadInt32();
-                transKeys = new string[tc];
-                for (int i = 0; i < tc; i++) transKeys[i] = br.ReadString();
+                for (int i = 0; i < tc; i++) bank.transitionKeys.Add(br.ReadString());
             }
 
-            // Standing Idle + Inhale base pair
+            // Decode ONLY the tiny Standing Idle + Inhale base pair at startup (~0.8 MB total, ~15 ms!).
+            // Every heavy clip (Walk, Pat, Shy, Seated, Sleep, Party, Transitions) loads strictly on demand and evicts when idle.
             int sCount;
             var sRaw = MotionCodec.DecodeAllRaw(bank.Pack.Read("standing/base"), out sCount);
             if (sCount != 2) throw new InvalidDataException("Invalid standing/base");
@@ -728,59 +1019,8 @@ namespace IslaDesktop
             bank.stills[Pose.Idle] = Drawing(idleBmp, sRaw[0].Bounds);
             bank.walkNeutral = bank.stills[Pose.Idle];
 
-            // Stills
-            foreach (Pose pose in Enum.GetValues(typeof(Pose)))
-            {
-                if (pose == Pose.Idle || pose == Pose.Lie) continue;
-                var d = MotionCodec.DecodeAllDrawings(bank.Pack.Read("still/" + pose));
-                bank.stills[pose] = d[0];
-            }
-
-            // Stride, Walk-intro, Pat, Shy
-            var stride = MotionCodec.DecodeAllDrawings(bank.Pack.Read("stride"));
-            Array.Copy(stride, bank.walking, WalkFrames);
-            var wIntro = MotionCodec.DecodeAllDrawings(bank.Pack.Read("walk-intro"));
-            Array.Copy(wIntro, bank.walkIntro, WalkIntroSteps);
-            var pat = MotionCodec.DecodeAllDrawings(bank.Pack.Read("pat"));
-            Array.Copy(pat, bank.patting, PatFrames);
-            var shy = MotionCodec.DecodeAllDrawings(bank.Pack.Read("shy"));
-            Array.Copy(shy, bank.shying, ShyFrames);
-
-            // Seated clips
-            foreach (string clip in SeatArtwork.ClipNames)
-                bank.restSequences.Add(clip, MotionCodec.DecodeAllDrawings(bank.Pack.Read("seated/" + clip)));
-            bank.restSequences.Add("party-rise", MotionCodec.DecodeAllDrawings(bank.Pack.Read("seated/party-rise")));
-            bank.restSequences.Add("floor-redraw", MotionCodec.DecodeAllDrawings(bank.Pack.Read("seated/floor-redraw")));
-            foreach (var pose in SeatPoses)
-                bank.restSequences.Add("seat-recline-" + pose, MotionCodec.DecodeAllDrawings(bank.Pack.Read("seated/seat-recline-" + pose)));
-
-            // Transitions
-            foreach (string key in transKeys)
-                bank.transitions.Add(key, MotionCodec.DecodeAllDrawings(bank.Pack.Read("trans/" + key)));
-
-            var walkingBounds = VisibleBounds(bank.walkNeutral);
-            for (int frame = 0; frame < WalkFrames; frame++)
-            {
-                if (bank.walking[frame] == null) throw new InvalidDataException("Missing stride frame " + frame);
-                walkingBounds.Union(VisibleBounds(bank.walking[frame]));
-            }
-            // Use one clearance rectangle for both directions so the badge does not sway with the gait.
-            walkingBounds.Union(new Rect(Width - walkingBounds.Right, walkingBounds.Top, walkingBounds.Width, walkingBounds.Height));
-            bank.WalkingBounds = walkingBounds;
-            bank.seatedIdle.Add(Pose.SitSide, new SeatedIdleMotion(Pose.SitSide, bank.stills[Pose.SitSide],
-                bank.restSequences["Kick-SitSide"], bank.restSequences["Blink-SitSide"]));
-            bank.seatedIdle.Add(Pose.SitFront, new SeatedIdleMotion(Pose.SitFront, bank.stills[Pose.SitFront],
-                new DrawingImage[0], new[] { bank.restSequences["idle-SitFront"][0] }));
-            bank.seatedIdle.Add(Pose.Sit, new SeatedIdleMotion(Pose.Sit, bank.stills[Pose.Sit],
-                new DrawingImage[0], new[] { bank.restSequences["Blink-Sit"][0] }));
-            bank.sleep = new SleepMotion(bank.Pack);
-            bank.stills[Pose.Lie] = bank.sleep.Rest;
-            var floorRedraw = bank.restSequences["floor-redraw"];
-            bank.floorPlay = new DrawingImage[floorRedraw.Length + 2];
-            bank.floorPlay[0] = bank.stills[Pose.Idle];
-            for (int i = 0; i < floorRedraw.Length; i++) bank.floorPlay[i + 1] = floorRedraw[i];
-            bank.floorPlay[bank.floorPlay.Length - 1] = bank.sleep.Rest;
-            bank.RegisterRestBounds();
+            bank.patStream = new MotionCodec.StreamingClip(bank.Pack, "pat");
+            bank.shyStream = new MotionCodec.StreamingClip(bank.Pack, "shy");
             return bank;
         }
 
@@ -909,10 +1149,10 @@ namespace IslaDesktop
             return Ease((1 - dx * dx - dy * dy) * 2.3);
         }
 
-        private static byte[] StandingBreathCropped(byte[] idleCrop, byte[] inhaleCrop,
+        private static void StandingBreathCropped(byte[] idleCrop, byte[] inhaleCrop, byte[] frame,
             int cropLeft, int cropTop, int cropW, int cropH, double chest, double hair)
         {
-            var frame = (byte[])idleCrop.Clone();
+            Buffer.BlockCopy(idleCrop, 0, frame, 0, idleCrop.Length);
             var pixel = new double[4];
             var painted = new double[4];
             int yStart = Math.Max(cropTop, (int)StandingEyeBoundary * IdleDensity);
@@ -946,7 +1186,6 @@ namespace IslaDesktop
                 int at = ((y - cropTop) * cropW + (x - cropLeft)) * 4;
                 for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
             }
-            return frame;
         }
 
         private static void SampleCropped(byte[] crop, int cw, int ch, double x, double y, double[] values)

@@ -21,8 +21,9 @@ namespace IslaDesktop
         private readonly DrawingImage[] frameDrawings = new DrawingImage[TuckFrames];
         private readonly byte[] restPixels;
         private readonly byte[] tuckedPixels;
-        private readonly DrawingImage[] restBreath = new DrawingImage[BreathSteps];
-        private readonly DrawingImage[] tuckedBreath = new DrawingImage[BreathSteps];
+        private readonly byte[] breathScratch = new byte[W * H * 4];
+        private int lastRestBreathStep = -1, lastTuckedBreathStep = -1;
+        private DrawingImage lastRestBreath, lastTuckedBreath;
         private readonly float[] wChest, wHip, wBoot, wPony, wLtips, wAhoge, wHead;
 
         internal static DrawingImage WrapDrawing(BitmapSource bmp)
@@ -87,7 +88,13 @@ namespace IslaDesktop
             return Math.Pow(0.5 * (1.0 - Math.Cos(phase)), 1.35);
         }
 
-        public SleepMotion(MotionPack pack)
+        public static DrawingImage LoadRestOnly(MotionPack pack)
+        {
+            var f0 = MotionCodec.DecodeFirstFrameRaw(pack, "sleep/tuck");
+            return WrapDrawing(Layer(f0.Pixels));
+        }
+
+        public SleepMotion(MotionPack pack, DrawingImage sharedRest = null)
         {
             int count;
             var raw = MotionCodec.DecodeAllRaw(pack.Read("sleep/tuck"), out count);
@@ -97,7 +104,7 @@ namespace IslaDesktop
                 var src = raw[i].Pixels;
                 if (i == 0) restPixels = src;
                 if (i == TuckFrames - 1) tuckedPixels = src;
-                frameDrawings[i] = WrapDrawing(Layer(src));
+                frameDrawings[i] = (i == 0 && sharedRest != null) ? sharedRest : WrapDrawing(Layer(src));
             }
 
             // Precompute v14 calm deep-sleep multi-zone anatomical weights with strict 0.00px floor lock.
@@ -134,7 +141,8 @@ namespace IslaDesktop
             double inhHip = BreathWave(phase - 0.35);
             double inhHair = BreathWave(phase - 0.65);
 
-            var dst = new byte[W * H * 4];
+            var dst = breathScratch;
+            Array.Clear(dst, 0, dst.Length);
             for (int y = 0; y < H; y++)
             {
                 for (int x = 0; x < W; x++)
@@ -184,13 +192,23 @@ namespace IslaDesktop
 
         private DrawingImage BreathDrawing(bool tucked, int step)
         {
-            var cache = tucked ? tuckedBreath : restBreath;
-            if (cache[step] == null)
+            if (tucked)
+            {
+                if (lastTuckedBreathStep != step || lastTuckedBreath == null)
+                {
+                    double phase = step * (2.0 * Math.PI / BreathSteps);
+                    lastTuckedBreath = WrapDrawing(RenderBreathFrame(tuckedPixels, phase));
+                    lastTuckedBreathStep = step;
+                }
+                return lastTuckedBreath;
+            }
+            if (lastRestBreathStep != step || lastRestBreath == null)
             {
                 double phase = step * (2.0 * Math.PI / BreathSteps);
-                cache[step] = WrapDrawing(RenderBreathFrame(tucked ? tuckedPixels : restPixels, phase));
+                lastRestBreath = WrapDrawing(RenderBreathFrame(restPixels, phase));
+                lastRestBreathStep = step;
             }
-            return cache[step];
+            return lastRestBreath;
         }
 
         public DrawingImage At(double seconds, double strength, double tuck, double follow)

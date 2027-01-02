@@ -331,8 +331,8 @@ namespace IslaDesktop
 
         public DrawingImage At(MotionFrames bank,double time,decimal count,bool left)
         {
-            if(!registered) Register(bank);
             if(time<Reach || time>=Return) return bank.StandingAt(0,0);
+            if(!registered) Register(bank);
             int index=0;
             while(index+1<starts.Length && starts[index+1]<=time) index++;
             var cel=cels[order[index]];
