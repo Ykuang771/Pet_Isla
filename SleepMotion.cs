@@ -55,6 +55,7 @@ namespace IslaDesktop
             return result;
         }
 
+#if BAKE
         internal static MotionClipFrame[] BakeTuckFrames()
         {
             BitmapSource sheet;
@@ -75,6 +76,7 @@ namespace IslaDesktop
             }
             return result;
         }
+#endif
 
         static BitmapSource Layer(byte[] pixels)
         {
@@ -214,7 +216,12 @@ namespace IslaDesktop
 
         private byte[] EnsureTuckedPixels()
         {
-            if (tuckedPixels == null) tuckedPixels = tuckStream.GetPixelsCopy(TuckFrames - 1);
+            if (tuckedPixels == null)
+            {
+                tuckedPixels = tuckStream.GetPixelsCopy(TuckFrames - 1);
+                // Release streaming scratch buffers (~1.62 MB LOH) immediately during the long tucked hold!
+                tuckStream.Release();
+            }
             return tuckedPixels;
         }
 

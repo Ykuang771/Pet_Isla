@@ -12,6 +12,7 @@ namespace IslaDesktop
         public const int FrameCount = 102;
         public const double Fps = 28.0;
         public const double Duration = FrameCount / Fps;
+#if BAKE
         private const int Columns = 12, CellWidth = 240, CellHeight = 468;
         // standing-idle-v9.png (204x462, AnchorX=0.60809, AnchorY=1.0) sits at pixel (12, 6) inside each 240x468 cell.
         private const double CellAnchorX = 12.0 + 204.0 * 0.60809;
@@ -36,6 +37,7 @@ namespace IslaDesktop
             }
             return frames;
         }
+#endif
 
         public static void Validate(DrawingImage[] frames)
         {

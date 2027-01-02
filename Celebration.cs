@@ -62,6 +62,7 @@ namespace IslaDesktop
                 }
         }
 
+#if BAKE
         internal static byte[] BakePartyFrames(out byte[] metaBytes)
         {
             var rawPx = new byte[38][];
@@ -159,25 +160,6 @@ namespace IslaDesktop
             return MotionCodec.EncodeBest(frames, null, false, 96, 96, order.Length);
         }
 
-        private int[] LoadMetaFromPack(MotionPack pack)
-        {
-            var meta = pack.Read("party/meta");
-            using (var ms = new MemoryStream(meta, false))
-            using (var br = new BinaryReader(ms))
-            {
-                int n = br.ReadInt32();
-                var slots = new int[n];
-                for (int k = 0; k < n; k++)
-                {
-                    int slot = br.ReadInt32();
-                    slots[k] = slot;
-                    rawTop[slot] = br.ReadInt32();
-                    rawBot[slot] = br.ReadInt32();
-                    rawAnkleX[slot] = br.ReadDouble();
-                }
-                return slots;
-            }
-        }
         static void CalibratePartyPixels(byte[] pixels)
         {
             for (int p = 0; p < pixels.Length; p += 4)
@@ -208,6 +190,27 @@ namespace IslaDesktop
                 pixels[p] = (byte)Math.Round(b);
                 pixels[p + 1] = (byte)Math.Round(g);
                 pixels[p + 2] = (byte)Math.Round(r);
+            }
+        }
+#endif
+
+        private int[] LoadMetaFromPack(MotionPack pack)
+        {
+            var meta = pack.Read("party/meta");
+            using (var ms = new MemoryStream(meta, false))
+            using (var br = new BinaryReader(ms))
+            {
+                int n = br.ReadInt32();
+                var slots = new int[n];
+                for (int k = 0; k < n; k++)
+                {
+                    int slot = br.ReadInt32();
+                    slots[k] = slot;
+                    rawTop[slot] = br.ReadInt32();
+                    rawBot[slot] = br.ReadInt32();
+                    rawAnkleX[slot] = br.ReadDouble();
+                }
+                return slots;
             }
         }
         static double MeasureFootX(byte[] pixels, int width, int minY, int maxY)

@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.46.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.47.0")]
 
 namespace IslaDesktop
 {
@@ -91,8 +91,11 @@ namespace IslaDesktop
         private Point root, press, pressRoot, lastCursor, dragTarget, seatOrigin, seatTarget;
         private Point floorOrigin;
         private Rect dragArea, floorArea, dragHoverBounds = Rect.Empty;
-        private bool captured, isDrag, facingLeft, rendering;
+        private bool captured, isDrag, facingLeft, rendering, usingFastRender;
+        private readonly DispatcherTimer pacedRender = new DispatcherTimer(DispatcherPriority.Render);
+        private int pacedIntervalMs;
         private TimeSpan? lastRendering;
+        private double drawnCharX = double.NaN, drawnCharY = double.NaN;
         private double nextLayerCheck;
         private IntPtr perch;
         private double perchOffset;
@@ -247,7 +250,55 @@ namespace IslaDesktop
             };
             Place(DefaultPosition());
             Draw(Pose.Idle, 0, 0);
+            pacedRender.Tick += delegate { StepVisualFrame(clock.Elapsed.TotalSeconds); };
             if (interactive) { tray.Visible = true; scheduler.Start(); }
+        }
+
+        private bool NeedsFastRender()
+        {
+            if (captured || leaveWalk || partyCount != 0 || badgeParty || previewParty || previewPerformance.HasValue)
+                return true;
+            switch (activity)
+            {
+                case Activity.Drag:
+                case Activity.Jump:
+                case Activity.Climb:
+                case Activity.Approach:
+                case Activity.SettleSeat:
+                case Activity.RiseSeat:
+                case Activity.TurnUpright:
+                case Activity.Dance:
+                case Activity.Food:
+                    return true;
+                case Activity.FloorRest:
+                case Activity.Sit:
+                    return seatedRest.Recline > 0 && seatedRest.Recline < 1;
+            }
+            if (inputBadge != null && inputBadge.IsVisible && !double.IsNaN(hoverEnded)) return true;
+            return false;
+        }
+
+        private int DesiredPacedMs()
+        {
+            if (activity == Activity.Pat || activity == Activity.Shy) return 30;
+            if ((activity == Activity.FloorRest || activity == Activity.Sit) && seatedRest.Recline == 1)
+            {
+                if (seatedRest.NeedsFineSleepStep || (inputBadge != null && inputBadge.IsVisible)) return 32;
+                return 80;
+            }
+            if (activity == Activity.Sit)
+            {
+                if (seatPose == Pose.Sit || seatedRest.Accent != SeatGesture.None) return 16;
+                return 30;
+            }
+            double standingTime = clock.Elapsed.TotalSeconds - since - .20;
+            if (standingTime >= 0)
+            {
+                double cycle = standingTime % 24;
+                double blink = cycle - (cycle < 6 ? 3.2 : cycle < 14 ? 10.6 : cycle < 19 ? 16.9 : 21.7);
+                if (blink >= -.04 && blink < .22) return 16;
+            }
+            return 32;
         }
 
         private void SetRendering(bool enabled)
@@ -255,8 +306,41 @@ namespace IslaDesktop
             if (enabled == rendering) return;
             rendering = enabled;
             lastRendering = null;
-            if (enabled) CompositionTarget.Rendering += RenderFrame;
-            else CompositionTarget.Rendering -= RenderFrame;
+            if (!enabled)
+            {
+                if (usingFastRender) { CompositionTarget.Rendering -= RenderFrame; usingFastRender = false; }
+                pacedRender.Stop();
+                return;
+            }
+            UpdateRenderPacing();
+        }
+
+        private void UpdateRenderPacing()
+        {
+            if (!rendering) return;
+            if (NeedsFastRender())
+            {
+                if (pacedRender.IsEnabled) pacedRender.Stop();
+                if (!usingFastRender)
+                {
+                    lastRendering = null;
+                    CompositionTarget.Rendering += RenderFrame;
+                    usingFastRender = true;
+                }
+                return;
+            }
+            if (usingFastRender)
+            {
+                CompositionTarget.Rendering -= RenderFrame;
+                usingFastRender = false;
+            }
+            int ms = DesiredPacedMs();
+            if (pacedIntervalMs != ms)
+            {
+                pacedIntervalMs = ms;
+                pacedRender.Interval = TimeSpan.FromMilliseconds(ms);
+            }
+            if (!pacedRender.IsEnabled) pacedRender.Start();
         }
 
         private void RenderFrame(object sender, EventArgs e)
@@ -264,15 +348,20 @@ namespace IslaDesktop
             var timestamp = ((RenderingEventArgs)e).RenderingTime;
             if (lastRendering == timestamp) return;
             lastRendering = timestamp;
-            if (Topmost && timestamp.TotalSeconds >= nextLayerCheck)
+            StepVisualFrame(clock.Elapsed.TotalSeconds);
+        }
+
+        private void StepVisualFrame(double nowSeconds)
+        {
+            if (Topmost && nowSeconds >= nextLayerCheck)
             {
-                nextLayerCheck = timestamp.TotalSeconds + .06;
+                nextLayerCheck = nowSeconds + .25;
                 DesktopSurfaces.CheckTaskbarOrder(windowHandle);
             }
             if (captured)
             {
                 UpdatePointer();
-                if (activity == Activity.Drag) AdvanceDrag(clock.Elapsed.TotalSeconds);
+                if (activity == Activity.Drag) AdvanceDrag(nowSeconds);
             }
             Tick();
             var cursor = Forms.Cursor.Position;
@@ -281,7 +370,8 @@ namespace IslaDesktop
                 : DesktopSurfaces.IsWindowAtPoint(windowHandle, cursor);
             bool overToolbar = !captured && inputBadge.IsVisible &&
                 DesktopSurfaces.IsWindowAtPoint(inputBadge.Handle, cursor);
-            UpdateInputBadge(hovered, clock.Elapsed.TotalSeconds, overToolbar || inputMenuOpen);
+            UpdateInputBadge(hovered, nowSeconds, overToolbar || inputMenuOpen);
+            UpdateRenderPacing();
         }
 
         private void HideInputBadge()
@@ -611,6 +701,7 @@ namespace IslaDesktop
             lastPressWasClick = false;
             if (doublePress) { pendingClickZone = ClickZone.None; pendingPat.Stop(); }
             BeginDrag(CursorPoint(), onCharacter);
+            UpdateRenderPacing();
             e.Handled = true;
         }
 
@@ -991,6 +1082,7 @@ namespace IslaDesktop
                 SetTaskbarPerch(false);
             }
             if (next == Activity.Idle) standingInput = since;
+            UpdateRenderPacing();
         }
 
         private void RecordInput(bool mouse = false)
@@ -1000,6 +1092,14 @@ namespace IslaDesktop
             seatedRest.Input(standingInput);
             if (mouse && Topmost) nextLayerCheck = 0;
             if (mouse && taskbarPerch) nextPerchCheck = 0;
+            if (activity == Activity.FloorRest || (activity == Activity.Sit && seatedRest.Recline > 0))
+            {
+                if (rendering && !usingFastRender && pacedIntervalMs > 16)
+                {
+                    pacedIntervalMs = 16;
+                    pacedRender.Interval = TimeSpan.FromMilliseconds(16);
+                }
+            }
         }
 
         private bool IsGettingUp { get { return activity == Activity.RiseSeat || activity == Activity.TurnUpright; } }
@@ -1702,8 +1802,9 @@ namespace IslaDesktop
                 character.RenderTransformOrigin = new Point(.5, .5);
                 character.RenderTransform = new ScaleTransform(scale, 1);
             }
-            Canvas.SetLeft(character, x * displayScale);
-            Canvas.SetTop(character, y * displayScale);
+            double cx = x * displayScale, cy = y * displayScale;
+            if (drawnCharX != cx) { drawnCharX = cx; Canvas.SetLeft(character, cx); }
+            if (drawnCharY != cy) { drawnCharY = cy; Canvas.SetTop(character, cy); }
         }
 
         private void FitOnScreen(DrawingImage frame)
@@ -1829,11 +1930,13 @@ namespace IslaDesktop
                 try { LoginStartup.Set(args[0] == "--enable-startup"); return 0; }
                 catch (Exception) { return 1; }
             }
+#if BAKE
             if (args.Length == 2 && args[0] == "--bake-motion")
             {
                 try { MotionFrames.Bake(args[1]); return 0; }
                 catch (Exception error) { File.WriteAllText(args[1] + ".error.txt", error.ToString()); return 1; }
             }
+#endif
             bool first;
             using (var mutex = new Mutex(true, @"Local\IslaDesktop-v1", out first))
             {

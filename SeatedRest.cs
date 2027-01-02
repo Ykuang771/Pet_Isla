@@ -18,6 +18,21 @@ namespace IslaDesktop
         public double HairFollow { get; private set; }
         private double nextTuck, tuckHold, wakeElapsed, wakeTuck, wakeBlend;
         private bool liftingHead;
+        internal bool NeedsFineSleepStep
+        {
+            get
+            {
+                if (Recline != 1) return true;
+                if (liftingHead || SleepBlend < 1 || (Tuck > 0 && Tuck < 1) || Math.Abs(HairFollow - Tuck) > 0.01) return true;
+                double time = SleepSeconds - nextTuck;
+                if (time >= -0.20 && time <= 0.74 + tuckHold + 0.88 + 0.20)
+                {
+                    // Stay fine-stepped right before tuck starts and right before lift starts.
+                    if (time < 0.78 || time > 0.74 + tuckHold - 0.20) return true;
+                }
+                return false;
+            }
+        }
         public double BreathStrength { get; private set; }
         public SeatGesture Accent { get; private set; }
         public double AccentProgress { get; private set; }
@@ -90,9 +105,11 @@ namespace IslaDesktop
         private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile, bool front = false,
             double breathSeconds = SeatedIdleMotion.BreathSeconds)
         {
-            // Keep the elapsed time on ordinary frames, including high-refresh displays.
-            // A stalled render should resume near the last visible pose.
-            double dt = Math.Max(0, Math.Min(1d / 30, now - lastFrame));
+            // Keep the elapsed time on ordinary frames, including high-refresh displays and paced sleep ticks (<=150ms).
+            // A stalled render (>150ms) still resumes smoothly near the last visible pose.
+            double rawDt = now - lastFrame;
+            double maxDt = (Recline == 1 && !NeedsFineSleepStep && rawDt <= 0.15) ? 0.15 : (1d / 30);
+            double dt = Math.Max(0, Math.Min(maxDt, rawDt));
             lastFrame = now;
             if (preview && Recline == 0 && !previewStarted.HasValue)
             {

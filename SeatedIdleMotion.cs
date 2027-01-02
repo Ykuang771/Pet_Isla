@@ -302,6 +302,7 @@ namespace IslaDesktop
             return pixels;
         }
 
+#if BAKE
         internal static Sprite RegisterQuarterSeat(Sprite cel, Sprite reference, double legAmount, double handDrop)
         {
             var image = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
@@ -339,6 +340,7 @@ namespace IslaDesktop
             aligned.Freeze();
             return new Sprite(aligned, cel.Height, cel.AnchorX, cel.AnchorY);
         }
+#endif
 
         // Straighten the nearer shin and keep a visible depth offset between
         // the boots. Both shifts become whole-pixel translations at the cuffs.

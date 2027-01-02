@@ -697,7 +697,7 @@ namespace IslaDesktop
                 lastTrimTime = now;
                 TrimMemory();
             }
-            else if (!freed && nowOverride < 0 && now - lastTrimTime >= 45.0 && GC.GetTotalMemory(false) > 8 * 1024 * 1024)
+            else if (!freed && nowOverride < 0 && now - lastTrimTime >= 120.0 && GC.GetTotalMemory(false) > 20 * 1024 * 1024)
             {
                 lastTrimTime = now;
                 TrimMemory();
@@ -764,19 +764,20 @@ namespace IslaDesktop
         private static IEnumerable<Tuple<Pose, Pose>> Pairs()
         {
             foreach (var path in new[] {
-                new[] { Pose.Idle, Pose.Crouch, Pose.PushOff, Pose.Rise, Pose.Air, Pose.Descend, Pose.Land, Pose.Sit },
-                new[] { Pose.Sit, Pose.Crouch }, new[] { Pose.Sit, Pose.Idle },
-                new[] { Pose.Sit, Pose.Pat }, new[] { Pose.Land, Pose.Idle },
+                new[] { Pose.Idle, Pose.Crouch, Pose.PushOff, Pose.Rise, Pose.Air, Pose.Descend, Pose.Land },
+                new[] { Pose.Sit, Pose.Crouch },
                 new[] { Pose.Climb, Pose.ClimbFar, Pose.Air },
-                new[] { Pose.Idle, Pose.Dance, Pose.DanceFar, Pose.Idle },
-                new[] { Pose.Idle, Pose.Pat }, new[] { Pose.Idle, Pose.Tea, Pose.Sip }, new[] { Pose.Tea, Pose.Idle },
-                new[] { Pose.Idle, Pose.Biscuit }
+                new[] { Pose.Idle, Pose.Dance, Pose.DanceFar },
+                new[] { Pose.Idle, Pose.Pat },
+                new[] { Pose.Idle, Pose.Tea, Pose.Sip },
+                new[] { Pose.Idle, Pose.Biscuit },
+                new[] { Pose.Idle, Pose.IdleBlink },
+                new[] { Pose.Idle, Pose.IdleLook }
             })
                 for (int i = 1; i < path.Length; i++) yield return Tuple.Create(path[i - 1], path[i]);
-            foreach (Pose pose in Enum.GetValues(typeof(Pose)))
-                if (pose != Pose.Idle && !UsesCompleteDrawing(Pose.Idle, pose)) yield return Tuple.Create(Pose.Idle, pose);
         }
 
+#if BAKE
         public static void Bake(string path)
         {
             var art = Art.Load();
@@ -1019,7 +1020,7 @@ namespace IslaDesktop
 
         // Reduce heavy silhouette ink in the turn and landing cels without recoloring
         // the interior black trim, pupils, orange piping or existing shadows.
-        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54, double fineInk = 0, bool partyInk = false)
+        private static Sprite SoftenTransitionInk(Sprite cel, double correction = .54)
         {
             var src = new FormatConvertedBitmap(cel.Image, PixelFormats.Pbgra32, null, 0);
             int w = src.PixelWidth, h = src.PixelHeight;
@@ -1043,90 +1044,11 @@ namespace IslaDesktop
                     edge = Math.Max(edge, 1 - (u*u+v*v)/11d);
                 }
                 double lift = edge * correction * (152-light);
-                if (partyInk && !(y>h*.12 && y<h*.26 && x>w*.47 && x<w*.85))
-                {
-                    // Give narrow ink strokes more lift than solid cuffs or the tie.
-                    double surround = 0;
-                    foreach (int step in new[] { 4, 4*w, 4*w+4, 4*w-4 })
-                    {
-                        if (x<4 || x>=w-4 || y<4 || y>=h-4) break;
-                        int l=k-4*step, r=k+4*step;
-                        if (data[l+3]<200 || data[r+3]<200) continue;
-                        surround = Math.Max(surround,Math.Min(data[l+1],data[r+1]));
-                    }
-                    double strength = .13 + .38 * Ease((surround-light-30)/90);
-                    lift = Math.Max(lift,strength*(152-light));
-                }
-                if (fineInk > 0 && y>2 && y<h-3 && x>2 && x<w-3)
-                {
-                    // Lighten heavy interior ink strokes bounded by light skin, hair, or white uniform
-                    // on both sides, while protecting the eye band and solid dark uniform trim.
-                    bool face = x > w*.20 && x < w*.54 && y > h*.16 && y < h*.52;
-                    int h2 = Math.Min(InkSurround(data,k-8),InkSurround(data,k+8));
-                    int v2 = Math.Min(InkSurround(data,k-8*w),InkSurround(data,k+8*w));
-                    int h3 = Math.Min(InkSurround(data,k-12),InkSurround(data,k+12));
-                    int v3 = Math.Min(InkSurround(data,k-12*w),InkSurround(data,k+12*w));
-                    if (!face && Math.Max(Math.Max(h2,v2),Math.Max(h3,v3))>143)
-                        lift = Math.Max(lift, fineInk*(146-light));
-                }
                 for (int c=0; c<3; c++)
                     dst[k+c]=(byte)Math.Min(data[k+3], Math.Round(data[k+c] + lift*a));
             }
             return new Sprite(BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,dst,w*4),
                 cel.Height,cel.AnchorX,cel.AnchorY);
-        }
-
-        private static int InkSurround(byte[] data, int k)
-        {
-            int blue=data[k], green=data[k+1], red=data[k+2];
-            if (data[k+3]<215 || (red-green<9 && blue-green<5)) return 0;
-            return (red + 2*green + blue)/4;
-        }
-
-        // Register to the chin and soles. Keep the shoulders, jacket and hands fixed.
-        private static Sprite UprightProportions(Sprite sprite, double amount, double center, double chin, int turnIndex = -1)
-        {
-            const int d = IdleDensity, w = Width * d, h = Height * d;
-            var src = Raster(sprite, d);
-            var bounds = SpriteBounds(sprite);
-            // Add room above the crown only. The bottom edge is also the floor hitbox.
-            bounds = new Rect(bounds.X - 7, bounds.Y - 6, bounds.Width + 14, bounds.Height + 6);
-            int left = (int)Math.Floor(bounds.Left), top = (int)Math.Floor(bounds.Top);
-            int width = (int)Math.Ceiling(bounds.Right) - left, height = (int)Math.Ceiling(bounds.Bottom - 1e-6) - top + (turnIndex >= 0 && turnIndex <= 2 ? 1 : 0);
-            byte[] dst = new byte[width * height * d * d * 4];
-            var rgba = new double[4];
-            for (int j = 0; j < height*d; j++)
-            {
-                double y = top + j/(double)d;
-                double head = amount * Ease((chin + 9 - y)/14);
-                double leg = amount * Ease((y - 111)/11) * Ease((158 - y)/10);
-                for (int i = 0; i < width*d; i++)
-                {
-                    double x = left + i/(double)d;
-                    double sx = center + (x-center)/(1 + .20*head);
-                    double sy = chin + (y-chin)/(1 + .125*head);
-                    double mid = 91 - 1.8*Ease((y-118)/34);
-                    double offset = x-mid;
-                    double axis = 5.7*(2*Ease((offset+1.5)/3)-1);
-                    sx += leg * .19 * (offset-axis) * Ease((20-Math.Abs(offset))/6);
-                    if (turnIndex >= 0 && turnIndex <= 2)
-                    {
-                        // Register the overlapping profile boots to the walking silhouette.
-                        double profile = 1 - turnIndex * .25;
-                        double feet = Ease((y - 146)/12);
-                        sx += feet * profile * (.245 * (x - 94) + 1.25);
-                        sx += leg * profile * .12 * (x - 94);
-                        sy -= .82 * feet;
-                        // Keep the gaze level as she pivots onto the leading foot.
-                        sy -= head * (.85 + .35 * turnIndex);
-                    }
-                    Sample(src, sx*d, sy*d, rgba, w, h);
-                    for(int c=0;c<4;c++) dst[(j*width*d+i)*4+c]=(byte)Math.Round(rgba[c]);
-                }
-            }
-            RemoveDetachedPixels(dst, width*d);
-            var image = BitmapSource.Create(width*d,height*d,96,96,PixelFormats.Pbgra32,null,dst,width*d*4);
-            return new Sprite(image,height,(AnchorX-left)/(double)width,(AnchorY-top)/(double)height);
         }
 
         private static Rect SpriteBounds(Sprite sprite)
@@ -1175,6 +1097,7 @@ namespace IslaDesktop
             }
             return MotionCodec.EncodeBest(spatial, temporal, true, 96 * density, 96 * density, n);
         }
+#endif
 
         internal static DrawingImage Drawing(BitmapSource bitmap, Rect bounds)
         {
@@ -1236,6 +1159,7 @@ namespace IslaDesktop
             return bank;
         }
 
+#if BAKE
         private static byte[] Raster(Sprite sprite, int density)
         {
             return Raster(sprite.Image, SpriteBounds(sprite), density);
@@ -1330,35 +1254,12 @@ namespace IslaDesktop
             }
             return dst;
         }
+#endif
 
         private static double StandingBreath(double time)
         {
             if (time < 0 || time >= 3.6) return 0;
             return Ease(time / 1.35) * Ease((3.6 - time) / 2.05);
-        }
-
-        private static void MatchStandingIrises(byte[] pixels)
-        {
-            const int width = Width * IdleDensity;
-            for (int y = 45 * IdleDensity; y < 50 * IdleDensity; y++)
-            for (int x = 88 * IdleDensity; x < 100 * IdleDensity; x++)
-            {
-                double dx = x / (double)IdleDensity, dy = y / (double)IdleDensity;
-                double near = IrisOutline(dx, dy, NearEyeX, NearEyeY, 1.5);
-                double far = IrisOutline(dx, dy, FarEyeX, FarEyeY, 1.3);
-                int offset = (y * width + x) * 4;
-                int blue = pixels[offset], green = pixels[offset + 1], red = pixels[offset + 2];
-                double tint = Math.Max(near, far) * Ease((red - green - 10) / 35.0) *
-                    Ease((green - blue - 3) / 12.0);
-                pixels[offset + 1] = (byte)Math.Max(0, green - Math.Round((.55 * (green - blue) + 14) * tint));
-                pixels[offset] = (byte)Math.Min(pixels[offset + 3], blue + Math.Round(.42 * (red - green) * tint));
-            }
-        }
-
-        private static double IrisOutline(double x, double y, double centerX, double centerY, double radius)
-        {
-            double dx = (x - centerX) / radius, dy = (y - centerY) / 1.65;
-            return Ease((1 - dx * dx - dy * dy) * 2.3);
         }
 
         private static BreathTap[] BuildStandingTaps(int cropLeft, int cropTop, int cropW, int cropH,
@@ -1487,6 +1388,13 @@ namespace IslaDesktop
             }
         }
 
+        private static double Ease(double value)
+        {
+            value = Math.Max(0, Math.Min(1, value));
+            return value * value * (3 - 2 * value);
+        }
+
+#if BAKE
         private static byte[] IdleGesture(byte[] idle, Pose pose, double amount)
         {
             var frame = new byte[idle.Length];
@@ -1521,12 +1429,6 @@ namespace IslaDesktop
             double vertical = y - centerY;
             return vertical * 2.2 * Ease(1 - Math.Abs(x - centerX) / (radius + 1.8)) *
                 Ease(1 - Math.Abs(vertical) / 3.0);
-        }
-
-        private static double Ease(double value)
-        {
-            value = Math.Max(0, Math.Min(1, value));
-            return value * value * (3 - 2 * value);
         }
 
         internal static void RemoveDetachedPixels(byte[] frame, int width = PixelWidth)
@@ -1704,5 +1606,6 @@ namespace IslaDesktop
                     (field[index + columns] * (1 - u) + field[index + columns + 1] * u) * v;
             }
         }
+#endif
     }
 }

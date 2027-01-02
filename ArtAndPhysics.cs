@@ -13,6 +13,7 @@ namespace IslaDesktop
 {
     internal enum Pose { Idle, Contact, Recoil, Passing, Reach, ContactFar, RecoilFar, PassingFar, ReachFar, Sit, SitFront, SitSide, Lie, Crouch, Air, Climb, ClimbFar, Dance, DanceFar, Pat, Tea, PushOff, Rise, Descend, Land, Biscuit, Sip, IdleBlink, IdleLook }
 
+#if BAKE
     internal sealed class Sprite
     {
         public readonly BitmapSource Image;
@@ -30,32 +31,6 @@ namespace IslaDesktop
 
     internal static class Art
     {
-        // Keep the gait cel as the palette reference. The cool, lavender-only
-        // grade preserves the skin, necktie and neutral fabric highlights.
-        public static Sprite MatchHair(Sprite sprite, double lift)
-        {
-            var source = new FormatConvertedBitmap(sprite.Image, PixelFormats.Bgra32, null, 0);
-            int stride = source.PixelWidth * 4;
-            var pixels = new byte[stride * source.PixelHeight];
-            source.CopyPixels(pixels, stride, 0);
-            for (int i = 0; i < pixels.Length; i += 4)
-            {
-                if (pixels[i + 3] < 12) continue;
-                int blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
-                double lavender = ToneRamp((blue - green - 7) / 8.0) * ToneRamp((blue - red - 2) / 6.0) *
-                    ToneRamp((red - green + 3) / 7.0) * ToneRamp((28 - (red - green)) / 12.0) *
-                    ToneRamp((green - 81) / 51.0);
-                double exposure = lift * (1 - ToneRamp((green - 193) / 51.0));
-                pixels[i] = ToneChannel(blue, (exposure - 1.5) * lavender);
-                pixels[i + 1] = ToneChannel(green, (exposure + 3) * lavender);
-                pixels[i + 2] = ToneChannel(red, exposure * lavender);
-            }
-            var matched = BitmapSource.Create(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY,
-                PixelFormats.Bgra32, null, pixels, stride);
-            matched.Freeze();
-            return new Sprite(matched, sprite.Height, sprite.AnchorX, sprite.AnchorY);
-        }
-
         // Bring the painted rest cels into the gait palette without changing
         // their alpha, skin, warm trim or the darkest ink.
         public static Sprite MatchRestPalette(Sprite sprite, double hairLift, double clothLift, double separation)
@@ -132,11 +107,6 @@ namespace IslaDesktop
                 pixels[i + 1] = (byte)Math.Round(ng);
                 pixels[i + 2] = (byte)Math.Round(nr);
             }
-        }
-
-        private static byte ToneChannel(int value, double offset)
-        {
-            return (byte)Math.Round(Math.Max(0, Math.Min(255, value + offset)));
         }
 
         private static double ToneRamp(double value)
@@ -279,6 +249,7 @@ namespace IslaDesktop
             return false;
         }
     }
+#endif
 
     internal sealed class JumpArc
     {
@@ -344,16 +315,26 @@ namespace IslaDesktop
             return window != IntPtr.Zero && WindowFromPoint(point) == window;
         }
 
+        private static readonly StringBuilder ClassBuf = new StringBuilder(96);
+
+        private static bool Matches(StringBuilder sb, string expected)
+        {
+            if (sb.Length != expected.Length) return false;
+            for (int i = 0; i < expected.Length; i++)
+                if (sb[i] != expected[i]) return false;
+            return true;
+        }
+
         public static void CheckTaskbarOrder(IntPtr pet)
         {
             if (pet == IntPtr.Zero || !IsWindowVisible(pet)) return;
             // Inspect only windows ahead of the pet. Never rely on a cached Explorer handle.
-            var name = new StringBuilder(96);
             for (var h = GetWindow(pet, 3); h != IntPtr.Zero; h = GetWindow(h, 3))
             {
-                if (!IsWindowVisible(h) || GetClassName(h, name, name.Capacity) == 0) continue;
-                string cls = name.ToString();
-                if (cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd") continue;
+                if (!IsWindowVisible(h)) continue;
+                ClassBuf.Clear();
+                if (GetClassName(h, ClassBuf, ClassBuf.Capacity) == 0) continue;
+                if (!Matches(ClassBuf, "Shell_TrayWnd") && !Matches(ClassBuf, "Shell_SecondaryTrayWnd")) continue;
                 KeepAboveTaskbar(pet, h);
                 return;
             }

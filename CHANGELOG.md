@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.0.47
+
+- **高刷屏自适应帧率调度、EXE 体积再瘦身、内存再压低与工作区大清理（100% 无损保真）**：
+  - **240Hz 高刷屏自适应帧率调度，大幅降低 CPU 与 GC 开销**：实机 3.3 小时 X-Ray 排查发现原版在 240Hz 显示器上常驻订阅 `CompositionTarget.Rendering`，即使睡眠（4.44 fps）或站立（30 fps）仍以 240Hz 空转并高频触发 `WindowFromPoint` / `CheckTaskbarOrder`。现仅在拖拽、跳跃、爬墙、落座/起身、跳舞、投喂、礼炮、舞台演出与计数条淡出期间使用 `CompositionTarget.Rendering`，其余状态自动切换至按原生帧率精确匹配的 `DispatcherTimer`（稳态睡眠 `80 ms`、站立呼吸 `32 ms`、摸头/害羞 `30 ms`、眨眼/坐姿动作 `16–30 ms`；任意键鼠输入立即唤醒）；实机 75 秒总 CPU 耗时再降 **38%**，20 秒连续站立待机实现 **0 次 Gen0 GC**。
+  - **修复长驻睡眠 45 秒周期性 Gen2 GC 抖动 & LOH 再腰斩**：将 `EvictIdle` 兜底收紧阈值由 `8 MB / 45s` 调整为 `20 MB / 120s`，消除长驻睡眠期间每 45 秒触发两次全量 Gen2 GC 与工作集颠簸的问题；`SleepMotion` 复制埋脸终帧后立即释放流式解码缓冲（`-1.62 MB` LOH）；`MotionCodec` 新增空间模式分块流式解码（`FlagChunked`），彻底消除 `seat-recline-*` / `floor-redraw` 回退整段解码的 15 MB 峰值；`CheckTaskbarOrder` 复用静态 `StringBuilder` 实现零堆分配并将轮询由 60ms 降至 250ms（点击仍即时响应）；`Draw()` 消除 `Canvas.SetLeft/SetTop` 每帧装箱。实机稳态工作集降至 **`12.2–25.9 MB`**，站立/稳态睡眠私有提交均稳定在 **`~71.7–71.9 MB`**，实际应用 + CLR `Private RW` 降至仅 **`26.09 MB`**（最大单块 private 区域仅 `7.28 MB`），启动加载耗时降至 **`70 ms`**。
+  - **单文件 EXE 再减 `3.18 MB` + 源码编译分离精简**：审计全项目所有 `Pose` 调用点，移除 12 组代码路径完全不可达的冗余过渡动画（29 → 17 组），`IslaDesktop.exe` 从 `38.40 MB` 降至 **`35.22 MB`（相对 `v1.0.44` 总降幅 `-63.1%`）**；清除未调用死代码（`Art.MatchHair`、`SeatArtwork.MatchFloorPalette`、`MatchStandingIrises`、`UprightProportions`、`LedgerWorker.cs` / `ledger/` 及旧版未使用图片）；通过 `build.ps1` 的 `/define:BAKE` 将所有烘焙期代码与运行期 `IslaDesktop.exe` 完全分离，并自动清理 `IslaDesktop.exe~RF*.TMP` 临时残留。
+  - **全量回归与无损校验**：通过 `--self-test`（`ExitCode = 0`）、178 帧实时 `WriteableBitmap` 路径审计（`178/178` 严格 `0` 像素差）、295 帧跨版本对比 `v1.0.44` 原版逐像素审计（`bad(>1) = 0, maxDiff = 1`）以及 3 轮全动作压测（回收稳定 `3.3 MB WS / 2.2 MB GC`）。
+
 ## 1.0.46
 
 - **深度运行内存再优化（100% 无损保真，零画质/精度妥协）**：

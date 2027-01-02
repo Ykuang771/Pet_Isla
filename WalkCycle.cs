@@ -11,6 +11,7 @@ namespace IslaDesktop
     {
         public const double CycleDistance = 68;
         public const int FrameCount = 41;
+#if BAKE
         private const int Columns = 7, CellWidth = 272, CellHeight = 464;
         private const double CellAnchorX = 152.0, CellAnchorY = 464.0;
 
@@ -33,6 +34,7 @@ namespace IslaDesktop
             }
             return frames;
         }
+#endif
 
         public static void Validate(DrawingImage[] frames)
         {
