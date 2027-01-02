@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Media;
@@ -13,15 +14,51 @@ namespace IslaDesktop
         const int BreathSteps = 24;
         const double BreathPeriod = 5.4;
         const double Scale = 0.244954;
-        static readonly Rect Canvas = new Rect(25.2069, 174.4 - 282 * Scale, W * Scale, H * Scale);
-        public readonly Rect Bounds = new Rect(Canvas.X, Canvas.Y - 3, Canvas.Width, Canvas.Height + 3);
+        internal static readonly Rect Canvas = new Rect(25.2069, 174.4 - 282 * Scale, W * Scale, H * Scale);
+        public static readonly Rect SleepBounds = new Rect(Canvas.X, Canvas.Y - 3, Canvas.Width, Canvas.Height + 3);
+        public readonly Rect Bounds = SleepBounds;
         public readonly DrawingImage Rest;
-        private readonly BitmapSource[] frames = new BitmapSource[TuckFrames];
+        private readonly DrawingImage[] frameDrawings = new DrawingImage[TuckFrames];
         private readonly byte[] restPixels;
         private readonly byte[] tuckedPixels;
-        private readonly BitmapSource[] restBreath = new BitmapSource[BreathSteps];
-        private readonly BitmapSource[] tuckedBreath = new BitmapSource[BreathSteps];
+        private readonly DrawingImage[] restBreath = new DrawingImage[BreathSteps];
+        private readonly DrawingImage[] tuckedBreath = new DrawingImage[BreathSteps];
         private readonly float[] wChest, wHip, wBoot, wPony, wLtips, wAhoge, wHead;
+
+        internal static DrawingImage WrapDrawing(BitmapSource bmp)
+        {
+            var drawing = new DrawingGroup();
+            using (var dc = drawing.Open())
+            {
+                dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, MotionFrames.Width, MotionFrames.Height));
+                dc.DrawImage(bmp, Canvas);
+            }
+            drawing.Freeze();
+            var result = new DrawingImage(drawing);
+            result.Freeze();
+            return result;
+        }
+
+        internal static MotionClipFrame[] BakeTuckFrames()
+        {
+            BitmapSource sheet;
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SleepTuck.png"))
+            {
+                var png = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                sheet = new FormatConvertedBitmap(png.Frames[0], PixelFormats.Pbgra32, null, 0);
+            }
+            var result = new MotionClipFrame[TuckFrames];
+            for (int i = 0; i < TuckFrames; i++)
+            {
+                var src = new byte[W * H * 4];
+                sheet.CopyPixels(new Int32Rect((i % 2) * W, (i / 2) * H, W, H), src, W * 4, 0);
+                MotionFrames.RemoveDetachedPixels(src, W);
+                for (int p = 0; p < src.Length; p += 4)
+                    if (src[p + 3] < 24) Array.Clear(src, p, 4);
+                result[i] = new MotionClipFrame(src, W, H, Canvas);
+            }
+            return result;
+        }
 
         static BitmapSource Layer(byte[] pixels)
         {
@@ -50,24 +87,17 @@ namespace IslaDesktop
             return Math.Pow(0.5 * (1.0 - Math.Cos(phase)), 1.35);
         }
 
-        public SleepMotion()
+        public SleepMotion(MotionPack pack)
         {
-            BitmapSource sheet;
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SleepTuck.png"))
-            {
-                var png = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                sheet = new FormatConvertedBitmap(png.Frames[0], PixelFormats.Pbgra32, null, 0);
-            }
+            int count;
+            var raw = MotionCodec.DecodeAllRaw(pack.Read("sleep/tuck"), out count);
+            if (count != TuckFrames) throw new InvalidDataException("Invalid sleep tuck frame count");
             for (int i = 0; i < TuckFrames; i++)
             {
-                var src = new byte[W * H * 4];
-                sheet.CopyPixels(new Int32Rect((i % 2) * W, (i / 2) * H, W, H), src, W * 4, 0);
-                MotionFrames.RemoveDetachedPixels(src, W);
-                for (int p = 0; p < src.Length; p += 4)
-                    if (src[p + 3] < 24) Array.Clear(src, p, 4);
+                var src = raw[i].Pixels;
                 if (i == 0) restPixels = src;
                 if (i == TuckFrames - 1) tuckedPixels = src;
-                frames[i] = Layer(src);
+                frameDrawings[i] = WrapDrawing(Layer(src));
             }
 
             // Precompute v14 calm deep-sleep multi-zone anatomical weights with strict 0.00px floor lock.
@@ -95,7 +125,7 @@ namespace IslaDesktop
                     wHead[idx]  = (float)(Gauss2d(x, y, 185.0, 130.0, 55.0, 50.0) * Smooth((215.0 - y) / 45.0) * Smooth((245.0 - x) / 35.0));
                 }
             }
-            Rest = At(0, 0, 0, 0);
+            Rest = frameDrawings[0];
         }
 
         private BitmapSource RenderBreathFrame(byte[] src, double phase)
@@ -152,13 +182,13 @@ namespace IslaDesktop
             return Layer(dst);
         }
 
-        private BitmapSource BreathBitmap(bool tucked, int step)
+        private DrawingImage BreathDrawing(bool tucked, int step)
         {
             var cache = tucked ? tuckedBreath : restBreath;
             if (cache[step] == null)
             {
                 double phase = step * (2.0 * Math.PI / BreathSteps);
-                cache[step] = RenderBreathFrame(tucked ? tuckedPixels : restPixels, phase);
+                cache[step] = WrapDrawing(RenderBreathFrame(tucked ? tuckedPixels : restPixels, phase));
             }
             return cache[step];
         }
@@ -168,28 +198,13 @@ namespace IslaDesktop
             int i = (int)Math.Round((TuckFrames - 1) * Clamp(tuck));
             if (i == 0 && strength == 0 && Rest != null) return Rest;
 
-            BitmapSource bmp;
             if (strength > 0.05 && (i == 0 || i == TuckFrames - 1))
             {
                 double cyc = ((seconds % BreathPeriod) + BreathPeriod) % BreathPeriod;
                 int step = ((int)Math.Round(cyc / BreathPeriod * BreathSteps)) % BreathSteps;
-                bmp = BreathBitmap(i == TuckFrames - 1, step);
+                return BreathDrawing(i == TuckFrames - 1, step);
             }
-            else
-            {
-                bmp = frames[i];
-            }
-
-            var drawing = new DrawingGroup();
-            using (var dc = drawing.Open())
-            {
-                dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, MotionFrames.Width, MotionFrames.Height));
-                dc.DrawImage(bmp, Canvas);
-            }
-            drawing.Freeze();
-            var result = new DrawingImage(drawing);
-            result.Freeze();
-            return result;
+            return frameDrawings[i];
         }
     }
 }

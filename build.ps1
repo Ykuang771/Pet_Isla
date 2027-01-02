@@ -4,7 +4,7 @@ $temp = Join-Path $PSScriptRoot ('build-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 $exe = Join-Path $temp 'IslaDesktop.exe'
 $baker = Join-Path $temp 'IslaMotionBake.exe'
-$motions = Join-Path $temp 'motions.zip'
+$motions = Join-Path $temp 'motions.pak'
 $fontResources = Join-Path $temp 'IslaDesktop.g.resources'
 $bakeLog = "$motions.error.txt"
 try {
@@ -38,17 +38,17 @@ try {
         '/reference:System.Xaml.dll', '/reference:System.IO.Compression.dll',
         "/reference:$framework/WPF/WindowsBase.dll", "/reference:$framework/WPF/PresentationCore.dll",
         "/reference:$framework/WPF/PresentationFramework.dll")
-    $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'PetMenu.cs', 'CcUsage.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
+    $sources = @('ArtAndPhysics.cs', 'CodexAppServer.cs', 'CounterModel.cs', 'IdleStage.cs', 'InputCounter.cs', 'IslaDesktop.cs', 'PetMenu.cs', 'CcUsage.cs', 'MotionCodec.cs', 'MotionFrames.cs', 'Planner.cs', 'UsagePanel.cs',
         'SeatArtwork.cs', 'SeatedIdleMotion.cs', 'Celebration.cs', 'SleepMotion.cs', 'SeatedRest.cs', 'VoiceClips.cs', 'WalkCycle.cs', 'PatCycle.cs', 'ShyCycle.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     $compiler = Join-Path $framework 'csc.exe'
-    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$patCycle,PatCycle.png" "/resource:$shyCycle,ShyCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" @sources
+    & $compiler @options "/out:$baker" "/resource:$base,Base.png" "/resource:$poses,Poses.png" "/resource:$extra,Extra.png" "/resource:$finish,Finish.png" "/resource:$walkCycle,WalkCycle.png" "/resource:$patCycle,PatCycle.png" "/resource:$shyCycle,ShyCycle.png" "/resource:$seatCels,SeatCels.png" "/resource:$seatManifest,SeatCels.csv" "/resource:$seatEntry,SeatEntry.png" "/resource:$seatEntryManifest,SeatEntry.csv" "/resource:$turnToWalk,TurnToWalk.png" "/resource:$standingIdle,StandingIdle.png" "/resource:$standingInhale,StandingInhale.png" "/resource:$partyRise,PartyRise.png" "/resource:$floorRedraw,FloorRedraw.png" "/resource:$seatRecline,SeatRecline.png" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\party-bridge.png,PartyBridge.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla animation baker build failed ($LASTEXITCODE)" }
     $process = Start-Process -FilePath $baker -WorkingDirectory $temp -ArgumentList @('--bake-motion', ('"' + $motions + '"')) -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\party-bridge.png,PartyBridge.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$fontResources,IslaDesktop.g.resources" @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.pak" "/resource:$fontResources,IslaDesktop.g.resources" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }
