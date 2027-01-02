@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.45.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.46.0")]
 
 namespace IslaDesktop
 {
@@ -42,7 +42,8 @@ namespace IslaDesktop
         private readonly DispatcherTimer pendingPat = new DispatcherTimer {
             Interval = TimeSpan.FromMilliseconds(Forms.SystemInformation.DoubleClickTime)
         };
-        private readonly UsagePanel usagePanel;
+        private UsagePanel usagePanel;
+        private bool initialTrimDone;
         private bool lastPressWasClick, doublePress;
         private readonly Forms.NotifyIcon tray;
         private readonly DispatcherTimer scheduler = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -133,8 +134,7 @@ namespace IslaDesktop
             canvas.Children.Add(idleStage);
             canvas.Children.Add(character);
             caption.PlacementTarget = character;
-            usagePanel = new UsagePanel(canvas);
-            LocationChanged += delegate { usagePanel.IsOpen = false; };
+            LocationChanged += delegate { if (usagePanel != null) usagePanel.IsOpen = false; };
             pendingPat.Tick += delegate
             {
                 var zone = pendingClickZone;
@@ -200,7 +200,6 @@ namespace IslaDesktop
                     Place(Clamp(new Point(planner.Data.X.Value, planner.Data.Y.Value)));
                 else Place(DefaultPosition());
                 SetRendering(interactive && IsVisible);
-                if (interactive) usagePanel.Start();
             };
             IsVisibleChanged += delegate
             {
@@ -215,7 +214,7 @@ namespace IslaDesktop
                     caption.IsOpen = false;
                     pendingClickZone = ClickZone.None;
                     pendingPat.Stop();
-                    usagePanel.IsOpen = false;
+                    if (usagePanel != null) usagePanel.IsOpen = false;
                     HideInputBadge();
                 }
             };
@@ -227,13 +226,18 @@ namespace IslaDesktop
                 planner.Tick(DateTime.UtcNow);
                 if (inputCounter != null) { inputCounter.Update(); milestones.Observe(inputCounter.Total); }
                 if (plans != null) plans.UpdateClock();
-                motion.EvictIdle();
+                if (!initialTrimDone && clock.Elapsed.TotalSeconds >= 3.0)
+                {
+                    initialTrimDone = true;
+                    MotionFrames.TrimMemory();
+                }
+                else motion.EvictIdle();
             };
             Closed += delegate
             {
                 SetRendering(false); scheduler.Stop();
                 pendingPat.Stop();
-                usagePanel.Stop();
+                if (usagePanel != null) usagePanel.Stop();
                 if (activityInput != null) activityInput.Dispose();
                 if (inputCounter != null) inputCounter.Dispose();
                 planner.Alert -= Alarm;
@@ -713,7 +717,11 @@ namespace IslaDesktop
             lastPressWasClick = !isDrag && !doublePress;
             EndPointer(true, showUsage ? ClickZone.None : zone);
             Mouse.Capture(null);
-            if (showUsage) usagePanel.ShowBeside(new Rect(Left, Top, Width, Height), surfaces.WorkingArea(root));
+            if (showUsage)
+            {
+                if (usagePanel == null) usagePanel = new UsagePanel(canvas);
+                usagePanel.ShowBeside(new Rect(Left, Top, Width, Height), surfaces.WorkingArea(root));
+            }
             e.Handled = true;
         }
 
@@ -1114,7 +1122,8 @@ namespace IslaDesktop
         private void TickSeat(double time)
         {
             AdvanceSeatRest(time);
-            Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, motion.SeatedAt(seatPose, seatedRest),
+            Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0,
+                interactive ? motion.SeatedLiveAt(seatPose, seatedRest) : motion.SeatedAt(seatPose, seatedRest),
                 seatPose == Pose.SitFront ? (bool?)mirrorFrontSeat : null);
         }
 
@@ -1356,7 +1365,7 @@ namespace IslaDesktop
                 case Activity.FloorRest:
                     seatedRest.Advance(time, false, false, true);
                     double progress = seatedRest.Recline;
-                    var floorFrame = motion.FloorSleepAt(seatedRest);
+                    var floorFrame = interactive ? motion.FloorSleepLiveAt(seatedRest) : motion.FloorSleepAt(seatedRest);
                     // Keep the room made by earlier cels so a narrowing pose
                     // cannot pull the window back before the next wider cel.
                     var footprint = SillGeometry.SeatFootprint(motion.FloorClearanceAt(progress), displayScale, floorFacingLeft);
@@ -1388,11 +1397,11 @@ namespace IslaDesktop
                     break;
                 case Activity.Pat:
                     if (t >= PatCycle.Duration) { StartReaction(Activity.Idle); Draw(Pose.Idle, 0, 0); }
-                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.PatAt(t));
+                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, interactive ? motion.PatLiveAt(t) : motion.PatAt(t));
                     break;
                 case Activity.Shy:
                     if (t >= ShyCycle.Duration) { StartReaction(Activity.Idle); Draw(Pose.Idle, 0, 0); }
-                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.ShyAt(t));
+                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, interactive ? motion.ShyLiveAt(t) : motion.ShyAt(t));
                     break;
                 case Activity.Food:
                     if (t >= 2.4) StartReaction(Activity.Idle);
@@ -1440,12 +1449,12 @@ namespace IslaDesktop
             if (riseWaking)
             {
                 AdvanceSeatRest(time);
-                var awakeFrame = motion.SeatedAt(seatPose, seatedRest);
+                var awakeFrame = interactive ? motion.SeatedLiveAt(seatPose, seatedRest) : motion.SeatedAt(seatPose, seatedRest);
                 Draw(seatPose, Pose.Lie, seatedRest.Recline, 0, 0, awakeFrame, riseLeft);
                 if (seatedRest.Recline == 0)
                 {
                     riseWaking = false;
-                    riseStartFrame = awakeFrame;
+                    riseStartFrame = motion.SeatedAt(seatPose, seatedRest);
                     since = time;
                 }
                 return;
@@ -1535,7 +1544,7 @@ namespace IslaDesktop
             double cycle = standingTime % 24;
             double blink = cycle - (cycle < 6 ? 3.2 : cycle < 14 ? 10.6 : cycle < 19 ? 16.9 : 21.7);
             double eyes = blink >= 0 && blink < .18 ? Gesture(blink, .065, .025, .09) : 0;
-            Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.StandingAt(standingTime, eyes));
+            Draw(Pose.Idle, Pose.Idle, 1, 0, 0, interactive ? motion.StandingLiveAt(standingTime, eyes) : motion.StandingAt(standingTime, eyes));
         }
 
         private void PreviewPerformance(IdlePerformance scene)

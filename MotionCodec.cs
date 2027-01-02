@@ -20,6 +20,56 @@ namespace IslaDesktop
         }
     }
 
+    internal sealed class BoundedStream : Stream
+    {
+        private readonly Stream inner;
+        private readonly long endPos;
+        private readonly bool leaveOpen;
+        private long remaining;
+        private bool disposed;
+
+        public BoundedStream(Stream inner, int length, bool leaveOpen)
+        {
+            this.inner = inner;
+            this.remaining = length;
+            this.endPos = inner.Position + length;
+            this.leaveOpen = leaveOpen;
+        }
+
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (remaining <= 0) return 0;
+            if (count > remaining) count = (int)remaining;
+            int n = inner.Read(buffer, offset, count);
+            remaining -= n;
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (!disposed)
+            {
+                disposed = true;
+                if (disposing)
+                {
+                    if (leaveOpen) { if (inner.CanSeek) inner.Position = endPos; }
+                    else inner.Dispose();
+                }
+            }
+            base.Dispose(disposing);
+        }
+    }
+
     internal sealed class MotionPack
     {
         private const uint PackMagic = 0x4B504149; // "IAPK"
@@ -73,6 +123,18 @@ namespace IslaDesktop
             s.Position = e.Offset;
             length = e.Length;
             return s;
+        }
+
+        public Stream OpenEntrySubStream(string name, int subOffset, int subLength)
+        {
+            Entry e;
+            if (!index.TryGetValue(name, out e)) throw new InvalidDataException("Missing pack entry: " + name);
+            if (subOffset < 0 || subLength < 0 || subOffset + subLength > e.Length)
+                throw new InvalidDataException("Range out of bounds for " + name);
+            var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
+            if (s == null) throw new InvalidDataException("Missing resource: " + resourceName);
+            s.Position = e.Offset + subOffset;
+            return new BoundedStream(s, subLength, false);
         }
 
         public byte[] Read(string name)
@@ -640,6 +702,158 @@ namespace IslaDesktop
             }
         }
 
+        public static DrawingImage[] DecodeAllDrawings(MotionPack pack, string entryName)
+        {
+            int entryLen;
+            using (var s = pack.OpenEntryStream(entryName, out entryLen))
+            using (var br = new BinaryReader(s))
+            {
+                if (br.ReadUInt32() != Magic) throw new InvalidDataException("Bad clip magic");
+                byte ver = br.ReadByte();
+                if (ver != 1) throw new InvalidDataException("Unsupported clip version " + ver);
+                byte flags = br.ReadByte();
+                PixelFormat fmt = (flags & FlagPbgra32) != 0 ? PixelFormats.Pbgra32 : PixelFormats.Bgra32;
+                bool temporal = (flags & FlagTemporal) != 0;
+                int count = br.ReadUInt16();
+                int keyInterval = br.ReadUInt16();
+                int uw = br.ReadUInt16(), uh = br.ReadUInt16();
+                double dpiX = br.ReadSingle(), dpiY = br.ReadSingle();
+
+                var bounds = new Rect[count];
+                var widths = new int[count];
+                var heights = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    bounds[i] = new Rect(br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble());
+                    widths[i] = br.ReadUInt16();
+                    heights[i] = br.ReadUInt16();
+                }
+
+                var drawings = new DrawingImage[count];
+                if (!temporal)
+                {
+                    using (var ds = new DeflateStream(s, CompressionMode.Decompress, true))
+                    {
+                        byte[] planar = null, plane = null, px = null;
+                        for (int i = 0; i < count; i++)
+                        {
+                            int w = widths[i], h = heights[i], pxCount = w * h;
+                            if (planar == null || planar.Length < pxCount * 4) planar = new byte[pxCount * 4];
+                            if (plane == null || plane.Length < pxCount) plane = new byte[pxCount];
+                            if (px == null || px.Length < pxCount * 4) px = new byte[pxCount * 4];
+                            ReadPlanarPaeth(ds, planar, w, h, plane);
+                            FromSubGreenPlanar(planar, px, pxCount);
+                            var bmp = BitmapSource.Create(w, h, dpiX, dpiY, fmt, null, px, w * 4);
+                            bmp.Freeze();
+                            drawings[i] = MotionFrames.Drawing(bmp, bounds[i]);
+                        }
+                    }
+                }
+                else
+                {
+                    int chunkCount = br.ReadUInt16();
+                    var chunkLens = new int[chunkCount];
+                    for (int ci = 0; ci < chunkCount; ci++) chunkLens[ci] = br.ReadInt32();
+                    int pxCount = uw * uh;
+                    var planar = new byte[pxCount * 4];
+                    var plane = new byte[pxCount];
+                    var px = new byte[pxCount * 4];
+                    int fi = 0;
+                    for (int ci = 0; ci < chunkCount; ci++)
+                    {
+                        int end = Math.Min(count, fi + keyInterval);
+                        using (var cms = new BoundedStream(s, chunkLens[ci], true))
+                        using (var ds = new DeflateStream(cms, CompressionMode.Decompress))
+                        {
+                            for (int f = fi; f < end; f++)
+                            {
+                                if (f == fi) ReadPlanarPaeth(ds, planar, uw, uh, plane);
+                                else ReadPlanarTemporalDelta(ds, planar, pxCount, plane);
+                                FromSubGreenPlanar(planar, px, pxCount);
+                                var bmp = BitmapSource.Create(uw, uh, dpiX, dpiY, fmt, null, px, uw * 4);
+                                bmp.Freeze();
+                                drawings[f] = MotionFrames.Drawing(bmp, bounds[f]);
+                            }
+                        }
+                        fi = end;
+                    }
+                }
+                return drawings;
+            }
+        }
+
+        public static void StreamRawFrames(MotionPack pack, string entryName, Action<int, int, int, byte[]> onFrame)
+        {
+            int entryLen;
+            using (var s = pack.OpenEntryStream(entryName, out entryLen))
+            using (var br = new BinaryReader(s))
+            {
+                if (br.ReadUInt32() != Magic) throw new InvalidDataException("Bad clip magic");
+                byte ver = br.ReadByte();
+                if (ver != 1) throw new InvalidDataException("Unsupported clip version " + ver);
+                byte flags = br.ReadByte();
+                bool temporal = (flags & FlagTemporal) != 0;
+                int count = br.ReadUInt16();
+                int keyInterval = br.ReadUInt16();
+                int uw = br.ReadUInt16(), uh = br.ReadUInt16();
+                br.ReadSingle(); br.ReadSingle();
+
+                var widths = new int[count];
+                var heights = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    br.ReadDouble(); br.ReadDouble(); br.ReadDouble(); br.ReadDouble();
+                    widths[i] = br.ReadUInt16();
+                    heights[i] = br.ReadUInt16();
+                }
+
+                if (!temporal)
+                {
+                    using (var ds = new DeflateStream(s, CompressionMode.Decompress, true))
+                    {
+                        byte[] planar = null, plane = null, px = null;
+                        for (int i = 0; i < count; i++)
+                        {
+                            int w = widths[i], h = heights[i], pxCount = w * h;
+                            if (planar == null || planar.Length < pxCount * 4) planar = new byte[pxCount * 4];
+                            if (plane == null || plane.Length < pxCount) plane = new byte[pxCount];
+                            if (px == null || px.Length < pxCount * 4) px = new byte[pxCount * 4];
+                            ReadPlanarPaeth(ds, planar, w, h, plane);
+                            FromSubGreenPlanar(planar, px, pxCount);
+                            onFrame(i, w, h, px);
+                        }
+                    }
+                }
+                else
+                {
+                    int chunkCount = br.ReadUInt16();
+                    var chunkLens = new int[chunkCount];
+                    for (int ci = 0; ci < chunkCount; ci++) chunkLens[ci] = br.ReadInt32();
+                    int pxCount = uw * uh;
+                    var planar = new byte[pxCount * 4];
+                    var plane = new byte[pxCount];
+                    var px = new byte[pxCount * 4];
+                    int fi = 0;
+                    for (int ci = 0; ci < chunkCount; ci++)
+                    {
+                        int end = Math.Min(count, fi + keyInterval);
+                        using (var cms = new BoundedStream(s, chunkLens[ci], true))
+                        using (var ds = new DeflateStream(cms, CompressionMode.Decompress))
+                        {
+                            for (int f = fi; f < end; f++)
+                            {
+                                if (f == fi) ReadPlanarPaeth(ds, planar, uw, uh, plane);
+                                else ReadPlanarTemporalDelta(ds, planar, pxCount, plane);
+                                FromSubGreenPlanar(planar, px, pxCount);
+                                onFrame(f, uw, uh, px);
+                            }
+                        }
+                        fi = end;
+                    }
+                }
+            }
+        }
+
         public static DrawingImage[] DecodeAllDrawings(byte[] blob)
         {
             PixelFormat fmt;
@@ -711,11 +925,10 @@ namespace IslaDesktop
                     int chunks = br.ReadUInt16();
                     int len0 = br.ReadInt32();
                     for (int ci = 1; ci < chunks; ci++) br.ReadInt32();
-                    var chunk0 = br.ReadBytes(len0);
                     int pxCount = uw * uh;
                     var planar = new byte[pxCount * 4];
                     var plane = new byte[pxCount];
-                    using (var cms = new MemoryStream(chunk0, false))
+                    using (var cms = new BoundedStream(s, len0, true))
                     using (var ds = new DeflateStream(cms, CompressionMode.Decompress))
                         ReadPlanarPaeth(ds, planar, uw, uh, plane);
                     var px = new byte[pxCount * 4];
@@ -749,14 +962,18 @@ namespace IslaDesktop
 
             private int activeChunk = -1;
             private int currentIndex = -1;
-            private MemoryStream chunkMs;
+            private Stream chunkStream;
             private DeflateStream chunkDs;
             private byte[] planar, plane, pixelScratch;
             private DrawingImage currentImage;
+            private WriteableBitmap liveWb;
+            private ImageDrawing liveImgDrawing;
+            private DrawingImage liveImage;
+            private int liveIndex = -1;
             private DrawingImage[] fallbackAll;
 
             public int FrameCount { get { EnsureHeader(); return count; } }
-            public bool IsLoaded { get { return activeChunk >= 0 || planar != null || fallbackAll != null || currentImage != null; } }
+            public bool IsLoaded { get { return activeChunk >= 0 || planar != null || fallbackAll != null || currentImage != null || liveWb != null; } }
 
             public StreamingClip(MotionPack pack, string entryName)
             {
@@ -803,17 +1020,22 @@ namespace IslaDesktop
 
             public DrawingImage GetFrame(int index)
             {
+                return GetFrame(index, null);
+            }
+
+            public byte[] GetPixelsCopy(int index)
+            {
                 EnsureHeader();
                 if (index < 0) index = 0;
                 if (index >= count) index = count - 1;
-                if (index == currentIndex && currentImage != null) return currentImage;
+                AdvanceTo(index);
+                var copy = new byte[uw * uh * 4];
+                FromSubGreenPlanar(planar, copy, uw * uh);
+                return copy;
+            }
 
-                if (!temporal)
-                {
-                    if (fallbackAll == null) fallbackAll = DecodeAllDrawings(pack.Read(entryName));
-                    return fallbackAll[index];
-                }
-
+            private void AdvanceTo(int index)
+            {
                 int targetChunk = index / keyInterval;
                 int pxCount = uw * uh;
                 if (planar == null)
@@ -822,18 +1044,14 @@ namespace IslaDesktop
                     plane = new byte[pxCount];
                     pixelScratch = new byte[pxCount * 4];
                 }
-
                 if (targetChunk != activeChunk || index < currentIndex)
                 {
                     CloseStream();
                     activeChunk = targetChunk;
                     currentIndex = targetChunk * keyInterval - 1;
-                    // Read ONLY the single ~0.9 MB chunk from the memory-mapped PE resource!
-                    byte[] chunkBytes = pack.ReadRange(entryName, chunkOffsets[targetChunk], chunkLengths[targetChunk]);
-                    chunkMs = new MemoryStream(chunkBytes, false);
-                    chunkDs = new DeflateStream(chunkMs, CompressionMode.Decompress);
+                    chunkStream = pack.OpenEntrySubStream(entryName, chunkOffsets[targetChunk], chunkLengths[targetChunk]);
+                    chunkDs = new DeflateStream(chunkStream, CompressionMode.Decompress);
                 }
-
                 int chunkStart = targetChunk * keyInterval;
                 while (currentIndex < index)
                 {
@@ -841,18 +1059,72 @@ namespace IslaDesktop
                     if (currentIndex == chunkStart) ReadPlanarPaeth(chunkDs, planar, uw, uh, plane);
                     else ReadPlanarTemporalDelta(chunkDs, planar, pxCount, plane);
                 }
+            }
 
-                FromSubGreenPlanar(planar, pixelScratch, pxCount);
+            public DrawingImage GetFrame(int index, Func<BitmapSource, DrawingImage> customWrap)
+            {
+                EnsureHeader();
+                if (index < 0) index = 0;
+                if (index >= count) index = count - 1;
+                if (index == currentIndex && currentImage != null) return currentImage;
+
+                if (!temporal)
+                {
+                    if (fallbackAll == null) fallbackAll = DecodeAllDrawings(pack, entryName);
+                    return fallbackAll[index];
+                }
+
+                AdvanceTo(index);
+                FromSubGreenPlanar(planar, pixelScratch, uw * uh);
                 var bmp = BitmapSource.Create(uw, uh, dpiX, dpiY, fmt, null, pixelScratch, uw * 4);
                 bmp.Freeze();
-                currentImage = MotionFrames.Drawing(bmp, bounds[index]);
+                currentImage = customWrap != null ? customWrap(bmp) : MotionFrames.Drawing(bmp, bounds[index]);
                 return currentImage;
+            }
+
+            public DrawingImage GetFrameLive(int index)
+            {
+                EnsureHeader();
+                if (!temporal) return GetFrame(index, null);
+                if (index < 0) index = 0;
+                if (index >= count) index = count - 1;
+                if (liveWb == null)
+                {
+                    liveWb = new WriteableBitmap(uw, uh, dpiX, dpiY, fmt, null);
+                    var group = new DrawingGroup();
+                    RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.HighQuality);
+                    liveImgDrawing = new ImageDrawing(liveWb, bounds[index]);
+                    group.Children.Add(new GeometryDrawing(Brushes.Transparent, null,
+                        new RectangleGeometry(new Rect(0, 0, MotionFrames.Width, MotionFrames.Height))));
+                    group.Children.Add(liveImgDrawing);
+                    liveImage = new DrawingImage(group);
+                    liveIndex = -1;
+                }
+                if (index != liveIndex)
+                {
+                    if (index != currentIndex) AdvanceTo(index);
+                    FromSubGreenPlanar(planar, pixelScratch, uw * uh);
+                    liveWb.WritePixels(new Int32Rect(0, 0, uw, uh), pixelScratch, uw * 4, 0);
+                    if (liveImgDrawing.Rect != bounds[index]) liveImgDrawing.Rect = bounds[index];
+                    liveIndex = index;
+                }
+                return liveImage;
+            }
+
+            public void CopyFrameToWriteable(int index, WriteableBitmap wb)
+            {
+                EnsureHeader();
+                if (index < 0) index = 0;
+                if (index >= count) index = count - 1;
+                if (index != currentIndex || planar == null) AdvanceTo(index);
+                FromSubGreenPlanar(planar, pixelScratch, uw * uh);
+                wb.WritePixels(new Int32Rect(0, 0, uw, uh), pixelScratch, uw * 4, 0);
             }
 
             private void CloseStream()
             {
                 if (chunkDs != null) { chunkDs.Dispose(); chunkDs = null; }
-                if (chunkMs != null) { chunkMs.Dispose(); chunkMs = null; }
+                if (chunkStream != null) { chunkStream.Dispose(); chunkStream = null; }
                 activeChunk = -1;
             }
 
@@ -863,6 +1135,10 @@ namespace IslaDesktop
                 plane = null;
                 pixelScratch = null;
                 currentImage = null;
+                liveWb = null;
+                liveImgDrawing = null;
+                liveImage = null;
+                liveIndex = -1;
                 fallbackAll = null;
                 currentIndex = -1;
             }

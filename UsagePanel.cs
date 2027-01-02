@@ -72,8 +72,7 @@ namespace IslaDesktop
             writeTimer.Tick += delegate { writeTimer.Stop(); RefreshLocal(this, EventArgs.Empty); };
             localTimer.Tick += RefreshLocal;
             Closed += delegate {
-                codexTimer.Interval = TimeSpan.FromSeconds(30);
-                geminiTimer.Interval = TimeSpan.FromMinutes(2);
+                StopPolling();
             };
             codexTimer.Tick += RefreshCodex;
             geminiTimer.Tick += RefreshGemini;
@@ -81,6 +80,7 @@ namespace IslaDesktop
             {
                 codexTimer.Interval = TimeSpan.FromSeconds(15);
                 geminiTimer.Interval = TimeSpan.FromSeconds(30);
+                StartPolling();
                 RefreshLocal(this, EventArgs.Empty);
                 RefreshCodex(this, EventArgs.Empty);
                 RefreshGemini(this, EventArgs.Empty);
@@ -185,7 +185,7 @@ namespace IslaDesktop
             }));
         }
 
-        public void Start()
+        private void StartPolling()
         {
             if (running) return;
             running = true;
@@ -193,12 +193,9 @@ namespace IslaDesktop
             localTimer.Start();
             codexTimer.Start();
             geminiTimer.Start();
-            RefreshLocal(this, EventArgs.Empty);
-            RefreshCodex(this, EventArgs.Empty);
-            RefreshGemini(this, EventArgs.Empty);
         }
 
-        public void Stop()
+        private void StopPolling()
         {
             running = false;
             if (watcher != null) { watcher.Dispose(); watcher = null; }
@@ -206,6 +203,16 @@ namespace IslaDesktop
             localTimer.Stop();
             codexTimer.Stop();
             geminiTimer.Stop();
+        }
+
+        public void Start()
+        {
+            if (IsOpen) StartPolling();
+        }
+
+        public void Stop()
+        {
+            StopPolling();
             IsOpen = false;
         }
 

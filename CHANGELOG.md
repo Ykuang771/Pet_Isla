@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.0.46
+
+- **深度运行内存再优化（100% 无损保真，零画质/精度妥协）**：
+  - **实机常驻内存再腰斩**：基于 `VirtualQueryEx` + `.NET CLR Memory` 实机 X-Ray 深度排查，将站立常驻内存从 `v1.0.45` 的 `82–104 MB WS / 80–99 MB Priv` 进一步压至 **`14.7–24.7 MB WS / 70.7–71.9 MB Priv`**；睡眠常驻内存从 `34–56 MB WS / 135–154 MB Priv` 进一步压至 **`13.9–29.6 MB WS / 72.8–77.1 MB Priv`**（相对 `v1.0.44` 的 `1,477 MB WS / 1,374 MB Priv` 总降幅达 **`-98.0%~-99.1% WS / -94.4%~-94.8% Priv`**）；应用与 CLR 实际 `Private RW` 内存降至仅 **`31.5 MB`**；后台线程降至 **`11–14` 个**，句柄降至 **`386–394` 个**。
+  - **消除非托管 WIC 位图高频分配与 GC 抖动**：站立呼吸/眨眼（`StandingLiveAt` 局部脏区 `WritePixels`）、坐姿待机（`SeatedIdleMotion.AtLive`）、睡眠呼吸/埋脸（`SleepMotion.AtLive`）、摸头/害羞与站立/坐姿入睡过渡（`StreamingClip.GetFrameLive`）全面改为单张可复用 `WriteableBitmap` 原地更新，消除每帧 30–60 次 WIC 位图与 `DrawingImage` 分配，Gen0 GC 频率骤降约 **24×–40×**（70 秒实机仅 9 次 Gen0）。
+  - **零 LOH 分块流式解码 + 睡眠表紧凑化 + 真正生效的 LOH/堆压缩**：新增零拷贝 `BoundedStream` 直接从内嵌 PE 资源流式解压各分块，彻底消除大块 `byte[]` 进 LOH；`SleepMotion` 仅解码第 0 帧、埋脸 `sleep/tuck` 按需流式解码并在抬头后立即释放，7 个全画幅 `float` 权重表重构为两遍精确分配的 16 字节 `Q4.12` 紧凑 `SleepTap`（`1/4096 px` 精度），`BreathTap` 缩减至 24 字节；万次礼炮 `Celebration.Register` 改为流式单帧渲染并复用单张 `RenderTargetBitmap`；修复 `TrimMemory()` 中 `blocking: false` 导致 .NET 4.x 跳过 LOH 压缩的问题，改为两遍阻塞式 LOH 压缩 GC + 全进程 `HeapCompact` + 工作集修剪，并在启动 3 秒后执行首次收紧，实时 LOH 从 `46.05 MB` 降至 **`2.83–5.33 MB`（-88%~-94%）**。
+  - **用量面板按需激活**：`UsagePanel` 改为首次双击懒初始化，面板关闭时自动暂停 `winsqlite3` 轮询、`FileSystemWatcher` 与 `codex`/`agy` 子进程探测，打开时立即刷新并保留上次展示缓存，彻底消除常驻后台线程与子进程开销。
+  - **全量回归与逐像素审计**：通过 `--self-test`（605 帧）、新增 **178 帧实时 `WriteableBitmap` 路径 vs 不可变路径审计（`178/178` 严格 `0` 像素差）**、**311 帧跨版本对比 `v1.0.44` 原版审计（`bad(>1) = 0`，`maxDiff = 1`）** 以及 3 轮全动作峰值与回收压测。
+
 ## 1.0.45
 
 - **全链路 100% 无损瘦身与运行内存架构重构**（零有损压缩、零降分辨率、零减帧；跨版本 311 帧全状态逐像素审计 `bad(>1) = 0`）：

@@ -39,7 +39,6 @@ namespace IslaDesktop
         public const double Duration = 5.65;
         public const double Reach=.24, Return=5.46;
         internal const double Pop = 2.52;
-        readonly BitmapSource[] rawCels = new BitmapSource[38];
         readonly int[] rawTop = new int[38], rawBot = new int[38];
         readonly double[] rawAnkleX = new double[38];
         readonly DrawingImage[] cels = new DrawingImage[38];
@@ -160,27 +159,23 @@ namespace IslaDesktop
             return MotionCodec.EncodeBest(frames, null, false, 96, 96, order.Length);
         }
 
-        private void LoadFromPack(MotionPack pack)
+        private int[] LoadMetaFromPack(MotionPack pack)
         {
             var meta = pack.Read("party/meta");
-            int count;
-            var raw = MotionCodec.DecodeAllRaw(pack.Read("party/cels"), out count);
             using (var ms = new MemoryStream(meta, false))
             using (var br = new BinaryReader(ms))
             {
                 int n = br.ReadInt32();
-                if (n != count) throw new InvalidDataException("Party cel metadata mismatch");
+                var slots = new int[n];
                 for (int k = 0; k < n; k++)
                 {
                     int slot = br.ReadInt32();
+                    slots[k] = slot;
                     rawTop[slot] = br.ReadInt32();
                     rawBot[slot] = br.ReadInt32();
                     rawAnkleX[slot] = br.ReadDouble();
-                    var f = raw[k];
-                    var bmp = BitmapSource.Create(f.Width, f.Height, 96, 96, PixelFormats.Bgra32, null, f.Pixels, f.Width * 4);
-                    bmp.Freeze();
-                    rawCels[slot] = bmp;
                 }
+                return slots;
             }
         }
         static void CalibratePartyPixels(byte[] pixels)
@@ -260,7 +255,7 @@ namespace IslaDesktop
         internal void Register(MotionFrames bank)
         {
             if (registered) return;
-            LoadFromPack(bank.Pack);
+            var slots = LoadMetaFromPack(bank.Pack);
             // Measure exact visible bounds and ankle midpoint of the live Standing Idle
             // so celebration frames match StandingAt(0,0) with 0 size or position jump.
             var idle=(ImageDrawing)((DrawingGroup)bank.StandingAt(0,0).Drawing).Children[1];
@@ -285,44 +280,46 @@ namespace IslaDesktop
             double idleAnkleX = idle.Rect.X + MeasureFootX(legs, source.PixelWidth, idleMinY, idleMaxY) / density;
             int blendStartY = (int)Math.Round((idleBot - 18.0) * density);
 
-            for(int slot=0;slot<rawCels.Length;slot++)
+            // Reuse ONE RenderTargetBitmap and ONE pixel scratch buffer across all 22 cels (eliminates ~63 MB LOH/MIL spike!).
+            var target = new RenderTargetBitmap(width, height, 96 * density, 96 * density, PixelFormats.Pbgra32);
+            var data = new byte[width * height * 4];
+            MotionCodec.StreamRawFrames(bank.Pack, "party/cels", (idx, cw, ch, rawPx) =>
             {
-                if(rawCels[slot]==null) continue;
-                double celH=Math.Max(100.0,rawBot[slot]-rawTop[slot]);
-                double scale=idleHeight/celH;
-                double x=idleAnkleX-rawAnkleX[slot]*scale;
-                double y=idleBot-rawBot[slot]*scale;
-                var visual=new DrawingVisual();
-                RenderOptions.SetBitmapScalingMode(visual,BitmapScalingMode.HighQuality);
-                using(var dc=visual.RenderOpen())
-                    dc.DrawImage(rawCels[slot],new Rect(x,y,rawCels[slot].PixelWidth*scale,rawCels[slot].PixelHeight*scale));
-                var target=new RenderTargetBitmap(width,height,96*density,96*density,PixelFormats.Pbgra32);
+                int slot = slots[idx];
+                var rawBmp = BitmapSource.Create(cw, ch, 96, 96, PixelFormats.Bgra32, null, rawPx, cw * 4);
+                rawBmp.Freeze();
+                double celH = Math.Max(100.0, rawBot[slot] - rawTop[slot]);
+                double scale = idleHeight / celH;
+                double x = idleAnkleX - rawAnkleX[slot] * scale;
+                double y = idleBot - rawBot[slot] * scale;
+                var visual = new DrawingVisual();
+                RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+                using (var dc = visual.RenderOpen())
+                    dc.DrawImage(rawBmp, new Rect(x, y, cw * scale, ch * scale));
+                target.Clear();
                 target.Render(visual);
-                var data=new byte[width*height*4];
-                target.CopyPixels(data,width*4,0);
-                for(int py=Math.Max(0,blendStartY);py<height;py++)
+                target.CopyPixels(data, width * 4, 0);
+                for (int py = Math.Max(0, blendStartY); py < height; py++)
                 {
-                    double mix=Math.Min(1,(py-blendStartY)/(3.5*density));
-                    for(int px=0;px<width;px++)
+                    double mix = Math.Min(1, (py - blendStartY) / (3.5 * density));
+                    for (int px = 0; px < width; px++)
                     {
-                        int dst=(py*width+px)*4;
-                        int src=(py-top)*stride+(px-left)*4;
-                        bool inside=px>=left && px<left+source.PixelWidth && py>=top && py<top+source.PixelHeight;
-                        for(int k=0;k<4;k++)
-                            data[dst+k]=(byte)Math.Round(data[dst+k]*(1-mix)+(inside?legs[src+k]:0)*mix);
+                        int dst = (py * width + px) * 4;
+                        int src = (py - top) * stride + (px - left) * 4;
+                        bool inside = px >= left && px < left + source.PixelWidth && py >= top && py < top + source.PixelHeight;
+                        for (int k = 0; k < 4; k++)
+                            data[dst + k] = (byte)Math.Round(data[dst + k] * (1 - mix) + (inside ? legs[src + k] : 0) * mix);
                     }
                 }
-                var b=BitmapSource.Create(width,height,96*density,96*density,PixelFormats.Pbgra32,null,data,width*4);
+                var b = BitmapSource.Create(width, height, 96 * density, 96 * density, PixelFormats.Pbgra32, null, data, width * 4);
                 b.Freeze();
-                cels[slot]=MotionFrames.Drawing(b,new Rect(0,0,MotionFrames.Width,MotionFrames.Height));
-                rawCels[slot]=null;
-            }
-            registered=true;
+                cels[slot] = MotionFrames.Drawing(b, new Rect(0, 0, MotionFrames.Width, MotionFrames.Height));
+            });
+            registered = true;
         }
 
         internal void Release()
         {
-            Array.Clear(rawCels, 0, rawCels.Length);
             Array.Clear(cels, 0, cels.Length);
             lastFrame = null;
             lastStep = -1;

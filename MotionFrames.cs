@@ -35,14 +35,27 @@ namespace IslaDesktop
         private static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll")]
         private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minSize, IntPtr maxSize);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetProcessHeap();
+        [DllImport("kernel32.dll")]
+        private static extern uint GetProcessHeaps(uint numberOfHeaps, IntPtr[] processHeaps);
+        [DllImport("kernel32.dll")]
+        private static extern UIntPtr HeapCompact(IntPtr hHeap, uint dwFlags);
 
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private double Now { get { return clock.Elapsed.TotalSeconds; } }
 
         private byte[] standingIdleCrop, standingInhaleCrop, standingScratch;
         private int standingCropLeft, standingCropTop, standingCropW, standingCropH;
-        private struct BreathTap { public int Dst; public double Bx, By, ChestY, HairX, HairY, PaintBase; }
+        private struct BreathTap { public int Dst; public short Bx, By; public float ChestY, HairX, HairY, PaintBase; }
         private BreathTap[] standingTaps;
+        private int standingTapMinY, standingTapMaxY;
+        private readonly double[] breathPixelBuf = new double[4], breathPaintedBuf = new double[4];
+        private WriteableBitmap standingLiveWb;
+        private DrawingImage standingLiveDrawing;
+        private DrawingImage standingBlinkLiveDrawing;
+        private ImageDrawing standingBlinkEyeImg, standingBlinkBodyImg;
+        private int standingLiveFrame = -1;
         private readonly int[] standingCacheKeys = new int[StandingCacheCap];
         private readonly DrawingImage[] standingCacheImgs = new DrawingImage[StandingCacheCap];
         private int standingCacheCursor;
@@ -61,6 +74,8 @@ namespace IslaDesktop
         private MotionCodec.StreamingClip patStream;
         private MotionCodec.StreamingClip shyStream;
         private double patLastUsed, shyLastUsed;
+        private readonly Dictionary<string, MotionCodec.StreamingClip> streamClips = new Dictionary<string, MotionCodec.StreamingClip>(StringComparer.Ordinal);
+        private readonly Dictionary<string, double> streamClipsLastUsed = new Dictionary<string, double>(StringComparer.Ordinal);
 
         private readonly Dictionary<Pose, SeatedIdleMotion> seatedIdle = new Dictionary<Pose, SeatedIdleMotion>();
         private readonly Dictionary<Pose, double> seatedIdleLastUsed = new Dictionary<Pose, double>();
@@ -109,7 +124,7 @@ namespace IslaDesktop
             if (pose == Pose.Lie)
                 img = sleep != null ? sleep.Rest : SleepMotion.LoadRestOnly(Pack);
             else
-                img = MotionCodec.DecodeAllDrawings(Pack.Read("still/" + pose))[0];
+                img = MotionCodec.DecodeAllDrawings(Pack, "still/" + pose)[0];
             stills[pose] = img;
             if (pose != Pose.Idle) stillsLastUsed[pose] = Now;
             return img;
@@ -120,7 +135,7 @@ namespace IslaDesktop
             DrawingImage[] frames;
             if (!transitions.TryGetValue(key, out frames))
             {
-                frames = MotionCodec.DecodeAllDrawings(Pack.Read("trans/" + key));
+                frames = MotionCodec.DecodeAllDrawings(Pack, "trans/" + key);
                 transitions[key] = frames;
             }
             transitionsLastUsed[key] = Now;
@@ -132,11 +147,23 @@ namespace IslaDesktop
             DrawingImage[] frames;
             if (!restSequences.TryGetValue(clip, out frames))
             {
-                frames = MotionCodec.DecodeAllDrawings(Pack.Read("seated/" + clip));
+                frames = MotionCodec.DecodeAllDrawings(Pack, "seated/" + clip);
                 restSequences[clip] = frames;
             }
             restSeqLastUsed[clip] = Now;
             return frames;
+        }
+
+        private DrawingImage GetStreamedRestFrame(string clip, int index)
+        {
+            MotionCodec.StreamingClip sc;
+            if (!streamClips.TryGetValue(clip, out sc))
+            {
+                sc = new MotionCodec.StreamingClip(Pack, "seated/" + clip);
+                streamClips[clip] = sc;
+            }
+            streamClipsLastUsed[clip] = Now;
+            return sc.GetFrameLive(index);
         }
 
         private SeatedIdleMotion GetSeatedIdle(Pose pose)
@@ -146,18 +173,18 @@ namespace IslaDesktop
             {
                 if (pose == Pose.SitSide)
                 {
-                    var kicks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Kick-SitSide"));
-                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Blink-SitSide"));
+                    var kicks = MotionCodec.DecodeAllDrawings(Pack, "seated/Kick-SitSide");
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack, "seated/Blink-SitSide");
                     idle = new SeatedIdleMotion(Pose.SitSide, GetStill(Pose.SitSide), kicks, blinks);
                 }
                 else if (pose == Pose.SitFront)
                 {
-                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/idle-SitFront"));
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack, "seated/idle-SitFront");
                     idle = new SeatedIdleMotion(Pose.SitFront, GetStill(Pose.SitFront), new DrawingImage[0], blinks);
                 }
                 else
                 {
-                    var blinks = MotionCodec.DecodeAllDrawings(Pack.Read("seated/Blink-Sit"));
+                    var blinks = MotionCodec.DecodeAllDrawings(Pack, "seated/Blink-Sit");
                     idle = new SeatedIdleMotion(Pose.Sit, GetStill(Pose.Sit), new DrawingImage[0], blinks);
                 }
                 seatedIdle[pose] = idle;
@@ -176,8 +203,8 @@ namespace IslaDesktop
 
         private void EnsureWalkLoaded()
         {
-            if (walking == null) walking = MotionCodec.DecodeAllDrawings(Pack.Read("stride"));
-            if (walkIntro == null) walkIntro = MotionCodec.DecodeAllDrawings(Pack.Read("walk-intro"));
+            if (walking == null) walking = MotionCodec.DecodeAllDrawings(Pack, "stride");
+            if (walkIntro == null) walkIntro = MotionCodec.DecodeAllDrawings(Pack, "walk-intro");
             walkLastUsed = Now;
         }
 
@@ -270,12 +297,28 @@ namespace IslaDesktop
             return patStream.GetFrame(frame);
         }
 
+        public DrawingImage PatLiveAt(double elapsed)
+        {
+            int frame = (int)Math.Floor(Math.Max(0, elapsed) * PatCycle.Fps);
+            if (frame >= PatFrames) frame = PatFrames - 1;
+            patLastUsed = Now;
+            return patStream.GetFrameLive(frame);
+        }
+
         public DrawingImage ShyAt(double elapsed)
         {
             int frame = (int)Math.Floor(Math.Max(0, elapsed) * ShyCycle.Fps);
             if (frame >= ShyFrames) frame = ShyFrames - 1;
             shyLastUsed = Now;
             return shyStream.GetFrame(frame);
+        }
+
+        public DrawingImage ShyLiveAt(double elapsed)
+        {
+            int frame = (int)Math.Floor(Math.Max(0, elapsed) * ShyCycle.Fps);
+            if (frame >= ShyFrames) frame = ShyFrames - 1;
+            shyLastUsed = Now;
+            return shyStream.GetFrameLive(frame);
         }
 
         public DrawingImage WalkingAt(double cycles, double strength)
@@ -349,10 +392,10 @@ namespace IslaDesktop
                     if (chest <= 0 && hair <= 0) body = stills[Pose.Idle];
                     else
                     {
-                        if (standingScratch == null) standingScratch = new byte[standingIdleCrop.Length];
-                        if (standingTaps == null) standingTaps = BuildStandingTaps(standingCropLeft, standingCropTop, standingCropW, standingCropH);
+                        EnsureStandingBuffers();
                         StandingBreathCropped(standingIdleCrop, standingInhaleCrop, standingScratch, standingTaps,
-                            standingCropW, standingCropH, chest, hair);
+                            standingCropW, standingCropH, standingTapMinY, standingTapMaxY, chest, hair,
+                            breathPixelBuf, breathPaintedBuf, true);
                         var bmp = BitmapSource.Create(standingCropW, standingCropH, 96 * IdleDensity, 96 * IdleDensity,
                             PixelFormats.Pbgra32, null, standingScratch, standingCropW * 4);
                         bmp.Freeze();
@@ -387,6 +430,126 @@ namespace IslaDesktop
             blinkCacheImgs[blinkCacheCursor] = result;
             blinkCacheCursor = (blinkCacheCursor + 1) % StandingCacheCap;
             return result;
+        }
+
+        private void EnsureStandingBuffers()
+        {
+            if (standingScratch == null)
+            {
+                standingScratch = new byte[standingIdleCrop.Length];
+                Buffer.BlockCopy(standingIdleCrop, 0, standingScratch, 0, standingIdleCrop.Length);
+            }
+            if (standingTaps == null)
+                standingTaps = BuildStandingTaps(standingCropLeft, standingCropTop, standingCropW, standingCropH,
+                    out standingTapMinY, out standingTapMaxY);
+        }
+
+        // Zero-WIC-allocation standing breathing + blinking for interactive desktop rendering.
+        public DrawingImage StandingLiveAt(double time, double blink)
+        {
+            standingLastUsed = Now;
+            double phase = Math.Max(0, time) % StandingPeriod;
+            int frame = (int)(phase * StandingFrames / StandingPeriod);
+            DrawingImage body;
+            if (frame == 0)
+            {
+                body = stills[Pose.Idle];
+            }
+            else
+            {
+                double ft = frame * StandingPeriod / StandingFrames;
+                double chest = StandingBreath(ft);
+                double hair = StandingBreath(ft - .30);
+                if (chest <= 0 && hair <= 0)
+                {
+                    body = stills[Pose.Idle];
+                }
+                else
+                {
+                    EnsureStandingBuffers();
+                    if (standingLiveWb == null)
+                    {
+                        standingLiveWb = new WriteableBitmap(standingCropW, standingCropH, 96 * IdleDensity, 96 * IdleDensity,
+                            PixelFormats.Pbgra32, null);
+                        standingLiveWb.WritePixels(new Int32Rect(0, 0, standingCropW, standingCropH),
+                            standingIdleCrop, standingCropW * 4, 0);
+                        var group = new DrawingGroup();
+                        RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.HighQuality);
+                        using (var dc = group.Open())
+                        {
+                            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, Width, Height));
+                            dc.DrawImage(standingLiveWb, new Rect(
+                                standingCropLeft / (double)IdleDensity, standingCropTop / (double)IdleDensity,
+                                standingLiveWb.Width, standingLiveWb.Height));
+                        }
+                        standingLiveDrawing = new DrawingImage(group);
+                        standingLiveFrame = -1;
+                    }
+                    if (standingLiveFrame != frame)
+                    {
+                        StandingBreathCropped(standingIdleCrop, standingInhaleCrop, standingScratch, standingTaps,
+                            standingCropW, standingCropH, standingTapMinY, standingTapMaxY, chest, hair,
+                            breathPixelBuf, breathPaintedBuf, false);
+                        int stride = standingCropW * 4;
+                        int dirtyH = standingTapMaxY - standingTapMinY + 1;
+                        standingLiveWb.WritePixels(new Int32Rect(0, standingTapMinY, standingCropW, dirtyH),
+                            standingScratch, stride, standingTapMinY * stride);
+                        standingLiveFrame = frame;
+                    }
+                    body = standingLiveDrawing;
+                }
+            }
+            int eye = (int)Math.Round(blink * Steps);
+            if (eye == 0) return body;
+
+            var eyes = At(Pose.Idle, Pose.IdleBlink, blink);
+            if (standingBlinkLiveDrawing == null)
+            {
+                var canvas = new Rect(0, 0, Width, Height);
+                standingBlinkEyeImg = new ImageDrawing(eyes, canvas);
+                standingBlinkBodyImg = new ImageDrawing(body, canvas);
+                var eyeGroup = new DrawingGroup { ClipGeometry = new RectangleGeometry(new Rect(0, 0, Width, StandingEyeBoundary)) };
+                eyeGroup.Children.Add(standingBlinkEyeImg);
+                var bodyGroup = new DrawingGroup { ClipGeometry = new RectangleGeometry(new Rect(0, StandingEyeBoundary, Width, Height - StandingEyeBoundary)) };
+                bodyGroup.Children.Add(standingBlinkBodyImg);
+                var rootGroup = new DrawingGroup();
+                rootGroup.Children.Add(eyeGroup);
+                rootGroup.Children.Add(bodyGroup);
+                standingBlinkLiveDrawing = new DrawingImage(rootGroup);
+            }
+            else
+            {
+                if (standingBlinkEyeImg.ImageSource != eyes) standingBlinkEyeImg.ImageSource = eyes;
+                if (standingBlinkBodyImg.ImageSource != body) standingBlinkBodyImg.ImageSource = body;
+            }
+            return standingBlinkLiveDrawing;
+        }
+
+        public DrawingImage SeatedLiveAt(Pose pose, SeatedRest rest)
+        {
+            if (rest.Recline == 1)
+                return GetSleep().AtLive(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow);
+            if (pose != Pose.Lie && rest.Recline == 0)
+                return GetSeatedIdle(pose).AtLive(rest.Gesture, rest.Accent, rest.AccentProgress, rest.BreathStrength);
+            if (pose == Pose.Lie || rest.Recline >= 1) return GetStill(Pose.Lie);
+            if (rest.Recline > 0)
+            {
+                int idx = (int)Math.Round(rest.Recline * 21);
+                if (idx <= 0) return GetStill(pose);
+                if (idx >= 21) return GetStill(Pose.Lie);
+                return GetStreamedRestFrame("seat-recline-" + pose, idx - 1);
+            }
+            return RestingAt(pose, rest.Recline, rest.Gesture, rest.Accent, rest.AccentProgress);
+        }
+
+        public DrawingImage FloorSleepLiveAt(SeatedRest rest)
+        {
+            if (rest.Recline == 1)
+                return GetSleep().AtLive(rest.SleepSeconds, rest.SleepBlend, rest.Tuck, rest.HairFollow);
+            int step = FloorStep(rest.Recline);
+            if (step == 0) return stills[Pose.Idle];
+            if (step >= floorClearance.Length - 1) return GetStill(Pose.Lie);
+            return GetStreamedRestFrame("floor-redraw", step - 1);
         }
 
         public Rect SeatedBounds(Pose pose = Pose.Sit) { return seatedBounds[pose]; }
@@ -459,6 +622,16 @@ namespace IslaDesktop
             { patStream.Release(); freed = true; }
             if (shyStream != null && shyStream.IsLoaded && now - shyLastUsed >= streamTtl)
             { shyStream.Release(); freed = true; }
+            if (streamClips.Count > 0)
+            {
+                foreach (var key in streamClips.Keys.ToArray())
+                {
+                    var sc = streamClips[key];
+                    double last;
+                    if (sc.IsLoaded && (!streamClipsLastUsed.TryGetValue(key, out last) || now - last >= streamTtl))
+                    { sc.Release(); freed = true; }
+                }
+            }
             if ((walking != null || walkIntro != null) && now - walkLastUsed >= clipTtl)
             { walking = null; walkIntro = null; freed = true; }
             if (sleep != null && now - sleepLastUsed >= clipTtl)
@@ -466,7 +639,14 @@ namespace IslaDesktop
 
             if (now - standingLastUsed >= clipTtl)
             {
-                if (standingTaps != null) { standingTaps = null; standingScratch = null; freed = true; }
+                if (standingTaps != null || standingLiveWb != null)
+                {
+                    standingTaps = null; standingScratch = null;
+                    standingLiveWb = null; standingLiveDrawing = null;
+                    standingBlinkLiveDrawing = null; standingBlinkEyeImg = null; standingBlinkBodyImg = null;
+                    standingLiveFrame = -1;
+                    freed = true;
+                }
                 for (int i = 0; i < StandingCacheCap; i++)
                 {
                     if (standingCacheImgs[i] != null) { standingCacheImgs[i] = null; standingCacheKeys[i] = -1; freed = true; }
@@ -517,6 +697,11 @@ namespace IslaDesktop
                 lastTrimTime = now;
                 TrimMemory();
             }
+            else if (!freed && nowOverride < 0 && now - lastTrimTime >= 45.0 && GC.GetTotalMemory(false) > 8 * 1024 * 1024)
+            {
+                lastTrimTime = now;
+                TrimMemory();
+            }
             return freed;
         }
 
@@ -524,9 +709,14 @@ namespace IslaDesktop
         {
             if (patStream != null) patStream.Release();
             if (shyStream != null) shyStream.Release();
+            foreach (var sc in streamClips.Values) sc.Release();
             walking = null;
             walkIntro = null;
-            sleep = null;
+            if (sleep != null) { sleep.ReleaseTransient(); sleep = null; }
+            standingTaps = null; standingScratch = null;
+            standingLiveWb = null; standingLiveDrawing = null;
+            standingBlinkLiveDrawing = null; standingBlinkEyeImg = null; standingBlinkBodyImg = null;
+            standingLiveFrame = -1;
             restSequences.Clear(); restSeqLastUsed.Clear();
             seatedIdle.Clear(); seatedIdleLastUsed.Clear();
             transitions.Clear(); transitionsLastUsed.Clear();
@@ -543,8 +733,25 @@ namespace IslaDesktop
 
         internal static void TrimMemory()
         {
+            // Blocking two-pass GC with LOH compaction genuinely compacts LOH and runs native WIC/COM finalizers
+            // (unlike blocking:false Background GC, which ignores LOH compaction in .NET 4.x).
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Optimized, false);
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            try
+            {
+                uint count = GetProcessHeaps(0, null);
+                if (count > 0 && count <= 64)
+                {
+                    var heaps = new IntPtr[count];
+                    uint got = GetProcessHeaps(count, heaps);
+                    for (uint i = 0; i < got; i++) HeapCompact(heaps[i], 0);
+                }
+                else HeapCompact(GetProcessHeap(), 0);
+            }
+            catch { }
             try { SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); }
             catch { }
         }
@@ -683,7 +890,7 @@ namespace IslaDesktop
                     fImgs[k] = cel.Image;
                     fRects[k] = bounds;
                 }
-                add("seated/floor-redraw", MotionCodec.EncodeBitmaps(fImgs, fRects, true, true, 13));
+                add("seated/floor-redraw", MotionCodec.EncodeBitmaps(fImgs, fRects, true, true, 4));
             }
             // Load the 60-frame V16 Seat-to-Lie sheet split into 3 independent 20-frame clips (Sit / SitFront / SitSide).
             using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("SeatRecline.png"))
@@ -703,7 +910,7 @@ namespace IslaDesktop
                         imgs[k] = crop;
                         rects[k] = bounds;
                     }
-                    add("seated/seat-recline-" + SeatPoses[pi], MotionCodec.EncodeBitmaps(imgs, rects, true, true, 20));
+                    add("seated/seat-recline-" + SeatPoses[pi], MotionCodec.EncodeBitmaps(imgs, rects, true, true, 4));
                 }
             }
             // Write only the runtime-needed seated clips (preserve exact canvas for SeatedIdleMotion donors).
@@ -744,9 +951,10 @@ namespace IslaDesktop
                 add("trans/" + key, EncodeRawClip(wFrames, Density, true));
             }
 
-            // Pack SleepTuck (16 cleaned frames) and Party (22 used cleaned cells).
+            // Pack SleepTuck (16 cleaned frames, keyInterval=4 for fast forward & reverse streaming seek)
+            // and Party (22 used cleaned cells).
             var tuckFrames = SleepMotion.BakeTuckFrames();
-            add("sleep/tuck", MotionCodec.EncodeBest(tuckFrames, tuckFrames, true, 96, 96, tuckFrames.Length));
+            add("sleep/tuck", MotionCodec.EncodeBest(tuckFrames, tuckFrames, true, 96, 96, 4));
             byte[] partyMeta;
             byte[] partyBlob = Celebration.BakePartyFrames(out partyMeta);
             add("party/meta", partyMeta);
@@ -1153,12 +1361,14 @@ namespace IslaDesktop
             return Ease((1 - dx * dx - dy * dy) * 2.3);
         }
 
-        private static BreathTap[] BuildStandingTaps(int cropLeft, int cropTop, int cropW, int cropH)
+        private static BreathTap[] BuildStandingTaps(int cropLeft, int cropTop, int cropW, int cropH,
+            out int minY, out int maxY)
         {
             int yStart = Math.Max(cropTop, (int)StandingEyeBoundary * IdleDensity);
             int yEnd = Math.Min(cropTop + cropH, 125 * IdleDensity);
             int xStart = Math.Max(cropLeft, 46 * IdleDensity);
             int xEnd = Math.Min(cropLeft + cropW, 122 * IdleDensity);
+            minY = cropH; maxY = 0;
             var list = new List<BreathTap>((yEnd - yStart) * (xEnd - xStart) / 2);
             for (int y = yStart; y < yEnd; y++)
             {
@@ -1167,7 +1377,8 @@ namespace IslaDesktop
                 double jacketY = Ease((dy - StandingEyeBoundary) / 11) * Ease((125 - dy) / 14);
                 double liftY = jacketY * (.85 + .55 * Ease((93 - dy) / 24));
                 double paintY = .12 * Ease((dy - 61) / 9) * Ease((110 - dy) / 9);
-                int dstRow = (y - cropTop) * cropW;
+                int by = y - cropTop;
+                int dstRow = by * cropW;
                 for (int x = xStart; x < xEnd; x++)
                 {
                     double dx = x / (double)IdleDensity;
@@ -1179,23 +1390,28 @@ namespace IslaDesktop
                     double chestY = lift * IdleDensity;
                     double paintBase = paintY * Ease((dx - 82) / 5) * Ease((105 - dx) / 4);
                     if (chestY == 0 && hairX == 0 && hairY == 0 && paintBase == 0) continue;
+                    if (by < minY) minY = by;
+                    if (by > maxY) maxY = by;
                     list.Add(new BreathTap {
                         Dst = (dstRow + (x - cropLeft)) * 4,
-                        Bx = x - cropLeft, By = y - cropTop,
-                        ChestY = chestY, HairX = hairX, HairY = hairY, PaintBase = paintBase
+                        Bx = (short)(x - cropLeft), By = (short)by,
+                        ChestY = (float)chestY, HairX = (float)hairX, HairY = (float)hairY, PaintBase = (float)paintBase
                     });
                 }
             }
+            if (minY > maxY) { minY = 0; maxY = cropH - 1; }
             return list.ToArray();
         }
 
         private static void StandingBreathCropped(byte[] idleCrop, byte[] inhaleCrop, byte[] frame, BreathTap[] taps,
-            int cropW, int cropH, double chest, double hair)
+            int cropW, int cropH, int minY, int maxY, double chest, double hair,
+            double[] pixel, double[] painted, bool copyFull)
         {
-            Buffer.BlockCopy(idleCrop, 0, frame, 0, idleCrop.Length);
             int stride = cropW * 4, maxL = cropW - 1, maxT = cropH - 1;
-            var pixel = new double[4];
-            var painted = new double[4];
+            if (copyFull)
+                Buffer.BlockCopy(idleCrop, 0, frame, 0, idleCrop.Length);
+            else
+                Buffer.BlockCopy(idleCrop, minY * stride, frame, minY * stride, (maxY - minY + 1) * stride);
             for (int i = 0; i < taps.Length; i++)
             {
                 BreathTap tap = taps[i];

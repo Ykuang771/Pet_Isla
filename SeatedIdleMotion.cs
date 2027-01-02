@@ -14,6 +14,10 @@ namespace IslaDesktop
         private readonly int[] breathCacheSteps = new int[BreathCacheCap];
         private readonly DrawingImage[] breathCacheFrames = new DrawingImage[BreathCacheCap];
         private int breathCacheCursor;
+        private WriteableBitmap liveWb;
+        private DrawingImage liveDrawing;
+        private int liveStep = -1;
+        private bool liveWasBreathOnly;
         private readonly byte[][] kicks, blinks;
         private readonly byte[] neutral;
         private readonly byte[] scratch;
@@ -77,12 +81,26 @@ namespace IslaDesktop
 
         public DrawingImage At(double phase, SeatGesture accent, double progress, double breathStrength)
         {
+            return Render(phase, accent, progress, breathStrength, false);
+        }
+
+        public DrawingImage AtLive(double phase, SeatGesture accent, double progress, double breathStrength)
+        {
+            return Render(phase, accent, progress, breathStrength, true);
+        }
+
+        private DrawingImage Render(double phase, SeatGesture accent, double progress, double breathStrength, bool live)
+        {
             if (front && accent != SeatGesture.Blink) accent = SeatGesture.None;
             int step = (int)Math.Round(phase * breathCount) % breathCount;
             if (accent == SeatGesture.None && breathStrength == 1)
             {
-                var cached = FindCachedBreath(step);
-                if (cached != null) return cached;
+                if (live && liveWasBreathOnly && step == liveStep && liveDrawing != null) return liveDrawing;
+                if (!live)
+                {
+                    var cached = FindCachedBreath(step);
+                    if (cached != null) return cached;
+                }
             }
             double breathAmount = Ease(breathStrength);
             double radians = 2 * Math.PI * step / breathCount;
@@ -131,8 +149,12 @@ namespace IslaDesktop
                 if (chest == 0 && trailingHair == 0 && tuft == 0) return still;
                 if (breathStrength == 1)
                 {
-                    var cached = FindCachedBreath(step);
-                    if (cached != null) return cached;
+                    if (live && liveWasBreathOnly && step == liveStep && liveDrawing != null) return liveDrawing;
+                    if (!live)
+                    {
+                        var cached = FindCachedBreath(step);
+                        if (cached != null) return cached;
+                    }
                 }
             }
             var pixels = scratch;
@@ -162,6 +184,25 @@ namespace IslaDesktop
                 }
             }
             if (nearKnee != 0 || farKnee != 0) DrawQuarterKick(pixels, nearKnee, farKnee);
+            if (live)
+            {
+                if (liveWb == null)
+                {
+                    liveWb = new WriteableBitmap(width, height, 96, 96, PixelFormats.Pbgra32, null);
+                    var group = new DrawingGroup();
+                    RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.HighQuality);
+                    using (var dc = group.Open())
+                    {
+                        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, MotionFrames.Width, MotionFrames.Height));
+                        dc.DrawImage(liveWb, Bounds);
+                    }
+                    liveDrawing = new DrawingImage(group);
+                }
+                liveWb.WritePixels(new Int32Rect(0, 0, width, height), pixels, stride, 0);
+                liveWasBreathOnly = breathingOnly && breathStrength == 1;
+                liveStep = liveWasBreathOnly ? step : -1;
+                return liveDrawing;
+            }
             var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
             bitmap.Freeze();
             var frame = MotionFrames.Drawing(bitmap, Bounds);
