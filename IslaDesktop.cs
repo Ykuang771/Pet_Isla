@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.49.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.50.0")]
 
 namespace IslaDesktop
 {
@@ -30,15 +30,8 @@ namespace IslaDesktop
         private readonly Image character = new Image { Stretch = Stretch.Fill, SnapsToDevicePixels = true };
         private readonly IdleStage idleStage = new IdleStage();
         private readonly Canvas canvas = new Canvas { ClipToBounds = true };
-        private readonly ToolTip caption = new ToolTip { Placement = PlacementMode.Top };
         private enum ClickZone { None, Head, Chest }
-        private static readonly string[] ShyLines = {
-            "欸、那个……请不要突然戳那里……",
-            "唔……那里不行……",
-            "这、这样我会很困扰的……"
-        };
         private ClickZone pendingClickZone;
-        private int lastShyLine = -1;
         private readonly DispatcherTimer pendingPat = new DispatcherTimer {
             Interval = TimeSpan.FromMilliseconds(Forms.SystemInformation.DoubleClickTime)
         };
@@ -68,7 +61,7 @@ namespace IslaDesktop
         private Activity activity;
         private bool enterWalk, leaveWalk;
         private double recoveryTurnStart;
-        private double since, nextPerchCheck, captionUntil, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength, dragFacingAccum;
+        private double since, nextPerchCheck, walkDistance, lastTravel, lastDragFrame, walkRecoveryStrength, dragFacingAccum;
         private const double WalkSpeed = 68;
         private const double DragWalkSpeedCap = 96;
         private const double SeatGatherSeconds = .10;
@@ -136,7 +129,6 @@ namespace IslaDesktop
             Content = canvas;
             canvas.Children.Add(idleStage);
             canvas.Children.Add(character);
-            caption.PlacementTarget = character;
             LocationChanged += delegate { if (usagePanel != null) usagePanel.IsOpen = false; };
             pendingPat.Tick += delegate
             {
@@ -146,7 +138,7 @@ namespace IslaDesktop
                 if (zone == ClickZone.Chest) Shy();
                 else if (zone == ClickZone.Head)
                 {
-                    if (HasSeat || IsGettingUp || activity == Activity.FloorRest) Say("嗯……谢谢。", "pat");
+                    if (HasSeat || IsGettingUp || activity == Activity.FloorRest) PlayCue("pat");
                     else Pat();
                 }
             };
@@ -214,7 +206,6 @@ namespace IslaDesktop
                 }
                 else
                 {
-                    caption.IsOpen = false;
                     pendingClickZone = ClickZone.None;
                     pendingPat.Stop();
                     if (usagePanel != null) usagePanel.IsOpen = false;
@@ -699,7 +690,6 @@ namespace IslaDesktop
 
         private void PointerDown(object sender, MouseButtonEventArgs e)
         {
-            caption.IsOpen = false;
             if (idleStage.Visibility == Visibility.Visible) StartReaction(Activity.Idle);
             bool onCharacter = DesktopSurfaces.IsWindowAtPoint(windowHandle, Forms.Cursor.Position);
             if (!Mouse.Capture(this, CaptureMode.Element)) return;
@@ -1175,7 +1165,7 @@ namespace IslaDesktop
             var stack = surfaces.Snapshot();
             var screens = surfaces.ScreenBounds().ToArray();
             var windows = stack.Windows.Where(surface => surface.Handle != perch && surface.CanLand && !surface.IsTaskbar).ToArray();
-            if (windows.Length == 0) { Caption("当前没有可落座的应用窗口。"); return; }
+            if (windows.Length == 0) return;
             foreach (var pose in SeatOptions())
             {
                 var target = windows.Select(surface =>
@@ -1189,7 +1179,6 @@ namespace IslaDesktop
                 WhenUpright(() => BeginJump(target.Item1, target.Item2, pose));
                 return;
             }
-            Caption("窗沿被挡住，或艾拉坐下后会超出屏幕。");
         }
 
         private void BeginJump(ScreenSurface surface, Point target, Pose pose)
@@ -1343,7 +1332,7 @@ namespace IslaDesktop
             }
             var wall = wallFrom.Where(p => root.Y - p.Y >= 56 && p.X >= left && p.X <= right)
                 .OrderBy(p => Math.Abs(p.X - root.X)).FirstOrDefault();
-            if (wall == new Point()) { Caption("这里没有足够高的可攀爬边缘。"); return; }
+            if (wall == new Point()) return;
             bool wallOnLeft = wall.X < root.X;
             var start = Clamp(new Point(root.X, root.Y));
             climbStart = new Point(wall.X, start.Y);
@@ -1448,7 +1437,6 @@ namespace IslaDesktop
         private void Tick()
         {
             double time = clock.Elapsed.TotalSeconds, t = time - since;
-            if (caption.IsOpen && time >= captionUntil) caption.IsOpen = false;
             if (TickParty(time)) return;
             switch (activity)
             {
@@ -1713,7 +1701,7 @@ namespace IslaDesktop
                 nextPerchCheck = clock.Elapsed.TotalSeconds + .09;
                 if (FindLanding() == null)
                 {
-                    if (time < preparation) { StartReaction(Activity.Idle); Caption("落点被遮挡了。"); }
+                    if (time < preparation) { StartReaction(Activity.Idle); }
                     else
                     {
                         var safe = Clamp(jumpOrigin);
@@ -1838,35 +1826,23 @@ namespace IslaDesktop
         {
             if (HasSeat || IsGettingUp || activity == Activity.FloorRest || activity == Activity.Pat) RecordInput();
             else StartReaction(Activity.Pat);
-            Say("嗯……谢谢。", "pat");
+            PlayCue("pat");
         }
 
         private void Shy()
         {
             if (HasSeat || IsGettingUp || activity == Activity.FloorRest || activity == Activity.Shy) RecordInput();
             else StartReaction(Activity.Shy);
-            int idx = seatRandom.Next(ShyLines.Length);
-            if (idx == lastShyLine && ShyLines.Length > 1) idx = (idx + 1) % ShyLines.Length;
-            lastShyLine = idx;
-            Say(ShyLines[idx], "touch");
+            PlayCue("touch");
         }
 
-        private void Feed(bool tea, string chinese)
+        private void Feed(bool tea)
         {
-            WhenUpright(delegate { servingTea = tea; StartReaction(Activity.Food); Say(chinese, tea ? "tea" : "biscuit"); });
+            WhenUpright(delegate { servingTea = tea; StartReaction(Activity.Food); PlayCue(tea ? "tea" : "biscuit"); });
         }
 
-        private void Caption(string text)
+        private void PlayCue(string cue)
         {
-            if (!IsVisible) return;
-            caption.Content = text;
-            caption.IsOpen = true;
-            captionUntil = clock.Elapsed.TotalSeconds + 3;
-        }
-
-        private void Say(string chinese, string cue)
-        {
-            Caption(chinese);
             if (interactive && planner.Data.Voice) voice.Play(cue);
         }
 
@@ -1874,7 +1850,7 @@ namespace IslaDesktop
         {
             tray.ShowBalloonTip(5500, "艾拉提醒", text, Forms.ToolTipIcon.Info);
             System.Media.SystemSounds.Asterisk.Play();
-            Say(text, text.Contains("专注结束，休息一下吧。") ? "focus" : "alarm");
+            PlayCue(text.Contains("专注结束，休息一下吧。") ? "focus" : "alarm");
         }
 
         private void ToggleVoice()
@@ -1887,9 +1863,9 @@ namespace IslaDesktop
         private void OpenVoiceFolder()
         {
             try { voice.OpenFolder(); }
-            catch (IOException) { Caption("语音目录暂不可用。"); }
-            catch (UnauthorizedAccessException) { Caption("语音目录暂不可用。"); }
-            catch (System.ComponentModel.Win32Exception) { Caption("未能打开语音目录。"); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.ComponentModel.Win32Exception) { }
         }
 
         private void ToggleVisibility()

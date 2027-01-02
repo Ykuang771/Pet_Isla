@@ -241,8 +241,8 @@ namespace IslaDesktop
                     if(page==Page.Food)
                     {
                         Quick(grid,BackIcon,"返回",delegate { Navigate(Page.Home); });
-                        Quick(grid,Cup,"热茶",delegate {Run(delegate {pet.Feed(true,"谢谢。茶的温度刚刚好。");});});
-                        Quick(grid,"M21,13 A9,9 0 1 1 11,3 Q10,8 15,8 Q15,13 21,13 Z M7,11 H8 M12,16 H13","饼干",delegate {Run(delegate {pet.Feed(false,"谢谢。饼干很好吃。");});});
+                        Quick(grid,Cup,"热茶",delegate {Run(delegate {pet.Feed(true);});});
+                        Quick(grid,"M21,13 A9,9 0 1 1 11,3 Q10,8 15,8 Q15,13 21,13 Z M7,11 H8 M12,16 H13","饼干",delegate {Run(delegate {pet.Feed(false);});});
                     }
                     else
                     {
