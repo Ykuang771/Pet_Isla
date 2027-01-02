@@ -14,11 +14,11 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.43.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.44.0")]
 
 namespace IslaDesktop
 {
-    internal enum Activity { Idle, Drag, SettleSeat, Sit, RiseSeat, TurnUpright, FloorRest, Jump, Approach, Climb, Dance, Pat, Food }
+    internal enum Activity { Idle, Drag, SettleSeat, Sit, RiseSeat, TurnUpright, FloorRest, Jump, Approach, Climb, Dance, Pat, Shy, Food }
 
     internal sealed partial class IslaWindow : Window
     {
@@ -31,6 +31,14 @@ namespace IslaDesktop
         private readonly IdleStage idleStage = new IdleStage();
         private readonly Canvas canvas = new Canvas { ClipToBounds = true };
         private readonly ToolTip caption = new ToolTip { Placement = PlacementMode.Top };
+        private enum ClickZone { None, Head, Chest }
+        private static readonly string[] ShyLines = {
+            "欸、那个……请不要突然戳那里……",
+            "唔……那里不行……",
+            "这、这样我会很困扰的……"
+        };
+        private ClickZone pendingClickZone;
+        private int lastShyLine = -1;
         private readonly DispatcherTimer pendingPat = new DispatcherTimer {
             Interval = TimeSpan.FromMilliseconds(Forms.SystemInformation.DoubleClickTime)
         };
@@ -130,9 +138,15 @@ namespace IslaDesktop
             LocationChanged += delegate { usagePanel.IsOpen = false; };
             pendingPat.Tick += delegate
             {
+                var zone = pendingClickZone;
+                pendingClickZone = ClickZone.None;
                 pendingPat.Stop();
-                if (HasSeat || IsGettingUp || activity == Activity.FloorRest) Say("嗯……谢谢。", "pat");
-                else Pat();
+                if (zone == ClickZone.Chest) Shy();
+                else if (zone == ClickZone.Head)
+                {
+                    if (HasSeat || IsGettingUp || activity == Activity.FloorRest) Say("嗯……谢谢。", "pat");
+                    else Pat();
+                }
             };
             RenderOptions.SetBitmapScalingMode(character, BitmapScalingMode.HighQuality);
             PreviewMouseLeftButtonDown += PointerDown;
@@ -200,6 +214,7 @@ namespace IslaDesktop
                 else
                 {
                     caption.IsOpen = false;
+                    pendingClickZone = ClickZone.None;
                     pendingPat.Stop();
                     usagePanel.IsOpen = false;
                     HideInputBadge();
@@ -492,8 +507,9 @@ namespace IslaDesktop
             var frame = character.Source as DrawingImage;
             if (frame == null || idleStage.Visibility == Visibility.Visible) return window;
 
-            // Standing blinks and head-pat keep the standing feet fixed.
-            if (activity == Activity.Idle || activity == Activity.Pat || partyCount != 0) frame = motion.At(Pose.Idle, Pose.Idle, 0);
+            // Standing blinks, head-pat, and shy blush keep the standing feet fixed.
+            if (activity == Activity.Idle || activity == Activity.Pat || activity == Activity.Shy || partyCount != 0)
+                frame = motion.At(Pose.Idle, Pose.Idle, 0);
             Rect bounds = MotionFrames.VisibleBounds(frame);
             if (badgeFeetFrame != frame)
             {
@@ -589,7 +605,7 @@ namespace IslaDesktop
             if (!Mouse.Capture(this, CaptureMode.Element)) return;
             doublePress = lastPressWasClick && e.ClickCount == 2;
             lastPressWasClick = false;
-            if (doublePress) pendingPat.Stop();
+            if (doublePress) { pendingClickZone = ClickZone.None; pendingPat.Stop(); }
             BeginDrag(CursorPoint(), onCharacter);
             e.Handled = true;
         }
@@ -677,14 +693,25 @@ namespace IslaDesktop
             }
         }
 
+        private ClickZone ClassifyClickZone(Point localPos)
+        {
+            double lx = localPos.X / displayScale;
+            double ly = localPos.Y / displayScale;
+            if (HasSeat || IsGettingUp || activity == Activity.FloorRest)
+                return ly < 70 ? ClickZone.Head : ClickZone.None;
+            if (ly < 58) return ClickZone.Head;
+            if (ly < 84 && lx >= 75 && lx <= 112) return ClickZone.Chest;
+            return ClickZone.None;
+        }
+
         private void PointerUp(object sender, MouseButtonEventArgs e)
         {
             if (!captured) return;
             UpdatePointer();
-            bool head = e.GetPosition(character).Y < 70 * displayScale;
+            var zone = ClassifyClickZone(e.GetPosition(character));
             bool showUsage = !isDrag && doublePress;
             lastPressWasClick = !isDrag && !doublePress;
-            EndPointer(true, head && !showUsage);
+            EndPointer(true, showUsage ? ClickZone.None : zone);
             Mouse.Capture(null);
             if (showUsage) usagePanel.ShowBeside(new Rect(Left, Top, Width, Height), surfaces.WorkingArea(root));
             e.Handled = true;
@@ -742,7 +769,7 @@ namespace IslaDesktop
                 throw new InvalidDataException("Full-size landing at the screen edge");
         }
 
-        private void EndPointer(bool click, bool head = false)
+        private void EndPointer(bool click, ClickZone zone = ClickZone.None)
         {
             if (!captured) return;
             captured = false;
@@ -750,7 +777,12 @@ namespace IslaDesktop
             else if (click)
             {
                 RecordInput();
-                if (head) pendingPat.Start();
+                if (zone != ClickZone.None)
+                {
+                    pendingClickZone = zone;
+                    pendingPat.Stop();
+                    pendingPat.Start();
+                }
             }
         }
 
@@ -890,6 +922,35 @@ namespace IslaDesktop
             Tick();
             if (activity != Activity.Idle || character.Source != standingNeutral || Math.Abs(displayScale - patBaseScale) > 1e-6)
                 throw new InvalidDataException("Standing pat must return cleanly to standing idle");
+
+            if (ClassifyClickZone(new Point(92 * displayScale, 42 * displayScale)) != ClickZone.Head ||
+                ClassifyClickZone(new Point(92 * displayScale, 70 * displayScale)) != ClickZone.Chest ||
+                ClassifyClickZone(new Point(60 * displayScale, 70 * displayScale)) != ClickZone.None ||
+                ClassifyClickZone(new Point(92 * displayScale, 110 * displayScale)) != ClickZone.None)
+                throw new InvalidDataException("Standing click hit zones must separate head, torso chest, ponytail, and skirt");
+            Shy();
+            if (activity != Activity.Shy)
+                throw new InvalidDataException("Standing chest click must enter Activity.Shy");
+            foreach (double sample in new[] { 0.0, 0.8, 2.0, ShyCycle.Duration - 0.02 })
+            {
+                since = clock.Elapsed.TotalSeconds - sample;
+                Tick();
+                double shyFeet;
+                var shyBounds = InputBadgeCharacterBounds(out shyFeet);
+                if (activity != Activity.Shy || character.Source != motion.ShyAt(sample) ||
+                    Math.Abs(displayScale - patBaseScale) > 1e-6 ||
+                    Math.Abs(shyBounds.Top - patIdleBounds.Top) > 1 || Math.Abs(shyBounds.Bottom - patIdleBounds.Bottom) > 1)
+                    throw new InvalidDataException("Standing shy must play 28fps sequence with zero scale or badge shift at " + sample);
+            }
+            if (motion.ShyAt(1.0) == standingNeutral || motion.ShyAt(1.0) == motion.PatAt(1.0))
+                throw new InvalidDataException("Standing shy must use its dedicated multi-frame shy blush sequence");
+            Shy();
+            if (activity != Activity.Shy || clock.Elapsed.TotalSeconds - since < ShyCycle.Duration - 0.5)
+                throw new InvalidDataException("Repeated chest clicks during shy must not abruptly restart mid-animation");
+            since = clock.Elapsed.TotalSeconds - (ShyCycle.Duration + 0.02);
+            Tick();
+            if (activity != Activity.Idle || character.Source != standingNeutral || Math.Abs(displayScale - patBaseScale) > 1e-6)
+                throw new InvalidDataException("Standing shy must return cleanly to standing idle");
 
             foreach (IdlePerformance scene in Enum.GetValues(typeof(IdlePerformance)))
             {
@@ -1327,6 +1388,10 @@ namespace IslaDesktop
                     if (t >= PatCycle.Duration) { StartReaction(Activity.Idle); Draw(Pose.Idle, 0, 0); }
                     else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.PatAt(t));
                     break;
+                case Activity.Shy:
+                    if (t >= ShyCycle.Duration) { StartReaction(Activity.Idle); Draw(Pose.Idle, 0, 0); }
+                    else Draw(Pose.Idle, Pose.Idle, 1, 0, 0, motion.ShyAt(t));
+                    break;
                 case Activity.Food:
                     if (t >= 2.4) StartReaction(Activity.Idle);
                     else if (!servingTea) Draw(reactionStart, Pose.Biscuit, Smooth(t / .24), 0, 0);
@@ -1616,7 +1681,7 @@ namespace IslaDesktop
                 }
             }
             else if (activity != Activity.FloorRest) FitOnScreen(
-                ((activity == Activity.Idle && idleStage.Visibility != Visibility.Visible) || activity == Activity.Pat)
+                ((activity == Activity.Idle && idleStage.Visibility != Visibility.Visible) || activity == Activity.Pat || activity == Activity.Shy)
                 ? motion.At(Pose.Idle, Pose.Idle, 0) : frame);
             drawnPose = progress < .5 ? first : next;
             var mirror = character.RenderTransform as ScaleTransform;
@@ -1648,6 +1713,16 @@ namespace IslaDesktop
             if (HasSeat || IsGettingUp || activity == Activity.FloorRest || activity == Activity.Pat) RecordInput();
             else StartReaction(Activity.Pat);
             Say("嗯……谢谢。", "pat");
+        }
+
+        private void Shy()
+        {
+            if (HasSeat || IsGettingUp || activity == Activity.FloorRest || activity == Activity.Shy) RecordInput();
+            else StartReaction(Activity.Shy);
+            int idx = seatRandom.Next(ShyLines.Length);
+            if (idx == lastShyLine && ShyLines.Length > 1) idx = (idx + 1) % ShyLines.Length;
+            lastShyLine = idx;
+            Say(ShyLines[idx], "touch");
         }
 
         private void Feed(bool tea, string chinese)

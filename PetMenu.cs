@@ -262,6 +262,7 @@ namespace IslaDesktop
                 {
                     Header("动作与演出");
                     Row("M4,21 V3 M18,21 V3 M4,7 H18 M4,12 H18 M4,17 H18","爬墙",delegate {pet.WhenUpright(pet.ClimbWall);});
+                    Row(Heart,"害羞脸红",delegate {pet.WhenUpright(pet.Shy);},false,"预览");
                     Row(Cup,"浮空茶室",delegate {pet.PreviewPerformance(IdlePerformance.Tea);});
                     Row("M2,10 L22,2 15,22 10,14 Z M10,14 L22,2","纸翼捎信",delegate {pet.PreviewPerformance(IdlePerformance.Letter);});
                     Rule();
