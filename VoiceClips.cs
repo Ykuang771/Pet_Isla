@@ -9,7 +9,7 @@ namespace IslaDesktop
     internal sealed class VoiceClips : IDisposable
     {
         public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslaDesktop", "voice");
-        private readonly MediaPlayer player = new MediaPlayer();
+        private MediaPlayer player;
         private readonly Random random = new Random();
         private string previous;
 
@@ -32,6 +32,7 @@ namespace IslaDesktop
                 if (clips.Length == 0) return;
                 if (clips.Length > 1) clips = clips.Where(clip => clip != previous).ToArray();
                 previous = clips[random.Next(clips.Length)];
+                if (player == null) player = new MediaPlayer();
                 player.Close();
                 player.Open(new Uri(previous, UriKind.Absolute));
                 player.Play();
@@ -47,7 +48,7 @@ namespace IslaDesktop
             Process.Start(new ProcessStartInfo(Folder) { UseShellExecute = true });
         }
 
-        public void Stop() { player.Close(); }
-        public void Dispose() { player.Close(); }
+        public void Stop() { if (player != null) player.Close(); }
+        public void Dispose() { if (player != null) player.Close(); }
     }
 }

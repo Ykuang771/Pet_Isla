@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.44.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.45.0")]
 
 namespace IslaDesktop
 {
@@ -1831,6 +1831,10 @@ namespace IslaDesktop
                 if (!first) return 0;
                 try
                 {
+                    // Transparent layered pet windows (WS_EX_LAYERED / AllowsTransparency) read pixels back to CPU anyway;
+                    // software rendering avoids loading ~140 MB of D3D9 shader compiler DLLs and ~45 GPU worker threads
+                    // while keeping identical HighQuality WPF rendering at <0.2 ms/frame.
+                    RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
                     var settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslaDesktop", "planner.json");
                     var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
                     return app.Run(new IslaWindow(MotionFrames.Load(), new Planner(settings), true));

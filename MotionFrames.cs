@@ -41,6 +41,8 @@ namespace IslaDesktop
 
         private byte[] standingIdleCrop, standingInhaleCrop, standingScratch;
         private int standingCropLeft, standingCropTop, standingCropW, standingCropH;
+        private struct BreathTap { public int Dst; public double Bx, By, ChestY, HairX, HairY, PaintBase; }
+        private BreathTap[] standingTaps;
         private readonly int[] standingCacheKeys = new int[StandingCacheCap];
         private readonly DrawingImage[] standingCacheImgs = new DrawingImage[StandingCacheCap];
         private int standingCacheCursor;
@@ -348,8 +350,9 @@ namespace IslaDesktop
                     else
                     {
                         if (standingScratch == null) standingScratch = new byte[standingIdleCrop.Length];
-                        StandingBreathCropped(standingIdleCrop, standingInhaleCrop, standingScratch,
-                            standingCropLeft, standingCropTop, standingCropW, standingCropH, chest, hair);
+                        if (standingTaps == null) standingTaps = BuildStandingTaps(standingCropLeft, standingCropTop, standingCropW, standingCropH);
+                        StandingBreathCropped(standingIdleCrop, standingInhaleCrop, standingScratch, standingTaps,
+                            standingCropW, standingCropH, chest, hair);
                         var bmp = BitmapSource.Create(standingCropW, standingCropH, 96 * IdleDensity, 96 * IdleDensity,
                             PixelFormats.Pbgra32, null, standingScratch, standingCropW * 4);
                         bmp.Freeze();
@@ -463,6 +466,7 @@ namespace IslaDesktop
 
             if (now - standingLastUsed >= clipTtl)
             {
+                if (standingTaps != null) { standingTaps = null; standingScratch = null; freed = true; }
                 for (int i = 0; i < StandingCacheCap; i++)
                 {
                     if (standingCacheImgs[i] != null) { standingCacheImgs[i] = null; standingCacheKeys[i] = -1; freed = true; }
@@ -1149,42 +1153,98 @@ namespace IslaDesktop
             return Ease((1 - dx * dx - dy * dy) * 2.3);
         }
 
-        private static void StandingBreathCropped(byte[] idleCrop, byte[] inhaleCrop, byte[] frame,
-            int cropLeft, int cropTop, int cropW, int cropH, double chest, double hair)
+        private static BreathTap[] BuildStandingTaps(int cropLeft, int cropTop, int cropW, int cropH)
         {
-            Buffer.BlockCopy(idleCrop, 0, frame, 0, idleCrop.Length);
-            var pixel = new double[4];
-            var painted = new double[4];
             int yStart = Math.Max(cropTop, (int)StandingEyeBoundary * IdleDensity);
             int yEnd = Math.Min(cropTop + cropH, 125 * IdleDensity);
             int xStart = Math.Max(cropLeft, 46 * IdleDensity);
             int xEnd = Math.Min(cropLeft + cropW, 122 * IdleDensity);
+            var list = new List<BreathTap>((yEnd - yStart) * (xEnd - xStart) / 2);
             for (int y = yStart; y < yEnd; y++)
-            for (int x = xStart; x < xEnd; x++)
             {
-                double dx = x / (double)IdleDensity, dy = y / (double)IdleDensity;
-                double jacket = Ease((dy - StandingEyeBoundary) / 11) * Ease((125 - dy) / 14) *
-                    Ease((dx - 68) / 13) * Ease((114 - dx) / 10);
-                double lift = jacket * (.85 + .55 * Ease((93 - dy) / 24));
+                double dy = y / (double)IdleDensity;
                 double tip = Ease((dy - 56) / 25) * Ease((117 - dy) / 15);
-                double leftTail = Ease((78 - dx) / 14) * tip;
-                double rightTail = Ease((dx - 103) / 10) * tip;
-                double sx = dx + hair * (2.1 * leftTail - 1.8 * rightTail);
-                double sy = dy + lift * chest + hair * (1.75 * leftTail + 1.34 * rightTail);
-                SampleCropped(idleCrop, cropW, cropH, sx * IdleDensity - cropLeft, sy * IdleDensity - cropTop, pixel);
-
-                // Register the painted folds to the moving jacket before mixing them.
-                // Feather inside the coat so the old face, arms, and hem contour stay crisp.
-                double paintMix = .12 * chest * Ease((dx - 82) / 5) * Ease((105 - dx) / 4) *
-                    Ease((dy - 61) / 9) * Ease((110 - dy) / 9);
-                if (paintMix > 0)
+                double jacketY = Ease((dy - StandingEyeBoundary) / 11) * Ease((125 - dy) / 14);
+                double liftY = jacketY * (.85 + .55 * Ease((93 - dy) / 24));
+                double paintY = .12 * Ease((dy - 61) / 9) * Ease((110 - dy) / 9);
+                int dstRow = (y - cropTop) * cropW;
+                for (int x = xStart; x < xEnd; x++)
                 {
-                    SampleCropped(inhaleCrop, cropW, cropH, sx * IdleDensity - cropLeft, sy * IdleDensity - cropTop, painted);
-                    if (painted[3] > 245 && pixel[3] > 245)
-                        for (int c = 0; c < 3; c++) pixel[c] += (painted[c] - pixel[c]) * paintMix;
+                    double dx = x / (double)IdleDensity;
+                    double lift = liftY * Ease((dx - 68) / 13) * Ease((114 - dx) / 10);
+                    double leftTail = Ease((78 - dx) / 14) * tip;
+                    double rightTail = Ease((dx - 103) / 10) * tip;
+                    double hairX = (2.1 * leftTail - 1.8 * rightTail) * IdleDensity;
+                    double hairY = (1.75 * leftTail + 1.34 * rightTail) * IdleDensity;
+                    double chestY = lift * IdleDensity;
+                    double paintBase = paintY * Ease((dx - 82) / 5) * Ease((105 - dx) / 4);
+                    if (chestY == 0 && hairX == 0 && hairY == 0 && paintBase == 0) continue;
+                    list.Add(new BreathTap {
+                        Dst = (dstRow + (x - cropLeft)) * 4,
+                        Bx = x - cropLeft, By = y - cropTop,
+                        ChestY = chestY, HairX = hairX, HairY = hairY, PaintBase = paintBase
+                    });
                 }
-                int at = ((y - cropTop) * cropW + (x - cropLeft)) * 4;
-                for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
+            }
+            return list.ToArray();
+        }
+
+        private static void StandingBreathCropped(byte[] idleCrop, byte[] inhaleCrop, byte[] frame, BreathTap[] taps,
+            int cropW, int cropH, double chest, double hair)
+        {
+            Buffer.BlockCopy(idleCrop, 0, frame, 0, idleCrop.Length);
+            int stride = cropW * 4, maxL = cropW - 1, maxT = cropH - 1;
+            var pixel = new double[4];
+            var painted = new double[4];
+            for (int i = 0; i < taps.Length; i++)
+            {
+                BreathTap tap = taps[i];
+                double sx = tap.Bx + hair * tap.HairX;
+                double sy = tap.By + chest * tap.ChestY + hair * tap.HairY;
+                int l = (int)Math.Floor(sx), t = (int)Math.Floor(sy);
+                if (l >= 0 && t >= 0 && l < maxL && t < maxT)
+                {
+                    double u = sx - l, v = sy - t;
+                    double w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
+                    int idx = t * stride + (l << 2);
+                    int idx1 = idx + stride;
+                    double p0 = idleCrop[idx] * w00 + idleCrop[idx + 4] * w10 + idleCrop[idx1] * w01 + idleCrop[idx1 + 4] * w11;
+                    double p1 = idleCrop[idx + 1] * w00 + idleCrop[idx + 5] * w10 + idleCrop[idx1 + 1] * w01 + idleCrop[idx1 + 5] * w11;
+                    double p2 = idleCrop[idx + 2] * w00 + idleCrop[idx + 6] * w10 + idleCrop[idx1 + 2] * w01 + idleCrop[idx1 + 6] * w11;
+                    double p3 = idleCrop[idx + 3] * w00 + idleCrop[idx + 7] * w10 + idleCrop[idx1 + 3] * w01 + idleCrop[idx1 + 7] * w11;
+                    double paintMix = chest * tap.PaintBase;
+                    if (paintMix > 0 && p3 > 245)
+                    {
+                        double q3 = inhaleCrop[idx + 3] * w00 + inhaleCrop[idx + 7] * w10 + inhaleCrop[idx1 + 3] * w01 + inhaleCrop[idx1 + 7] * w11;
+                        if (q3 > 245)
+                        {
+                            double q0 = inhaleCrop[idx] * w00 + inhaleCrop[idx + 4] * w10 + inhaleCrop[idx1] * w01 + inhaleCrop[idx1 + 4] * w11;
+                            double q1 = inhaleCrop[idx + 1] * w00 + inhaleCrop[idx + 5] * w10 + inhaleCrop[idx1 + 1] * w01 + inhaleCrop[idx1 + 5] * w11;
+                            double q2 = inhaleCrop[idx + 2] * w00 + inhaleCrop[idx + 6] * w10 + inhaleCrop[idx1 + 2] * w01 + inhaleCrop[idx1 + 6] * w11;
+                            p0 += (q0 - p0) * paintMix;
+                            p1 += (q1 - p1) * paintMix;
+                            p2 += (q2 - p2) * paintMix;
+                        }
+                    }
+                    int at = tap.Dst;
+                    frame[at] = (byte)Math.Round(p0);
+                    frame[at + 1] = (byte)Math.Round(p1);
+                    frame[at + 2] = (byte)Math.Round(p2);
+                    frame[at + 3] = (byte)Math.Round(p3);
+                }
+                else
+                {
+                    SampleCropped(idleCrop, cropW, cropH, sx, sy, pixel);
+                    double paintMix = chest * tap.PaintBase;
+                    if (paintMix > 0 && pixel[3] > 245)
+                    {
+                        SampleCropped(inhaleCrop, cropW, cropH, sx, sy, painted);
+                        if (painted[3] > 245)
+                            for (int c = 0; c < 3; c++) pixel[c] += (painted[c] - pixel[c]) * paintMix;
+                    }
+                    int at = tap.Dst;
+                    for (int c = 0; c < 4; c++) frame[at + c] = (byte)Math.Round(pixel[c]);
+                }
             }
         }
 
