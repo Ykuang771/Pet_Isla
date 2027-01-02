@@ -39,7 +39,6 @@ namespace IslaDesktop
         private readonly Dictionary<string, DrawingImage[]> restSequences = new Dictionary<string, DrawingImage[]>();
         private readonly Dictionary<Pose, DrawingImage[]> reclines = new Dictionary<Pose, DrawingImage[]>();
         private readonly Dictionary<Pose, Rect> restBounds = new Dictionary<Pose, Rect>();
-        private DrawingImage[] reclineTail;
         private DrawingImage[] floorPlay;
         private Rect[] floorClearance;
         private SleepMotion sleep;
@@ -316,37 +315,14 @@ namespace IslaDesktop
             {
                 if (clip.Key == "upright-turn") continue;
                 for (int i = 0; i < clip.Value.Length; i++)
-                    clip.Value[i] = clip.Key == "floor" ? SeatArtwork.MatchFloorPalette(clip.Value[i], i) :
-                        Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
+                    clip.Value[i] = Art.MatchRestPalette(clip.Value[i], 1, -3, 11);
             }
             var quarter = seated["idle-Sit"][0];
             seated["idle-Sit"][0] = SeatedIdleMotion.RegisterQuarterSeat(quarter, quarter, 1, 9);
-            var quarterSleep = seated["sleep-Sit"];
-            var farHandDrops = new[] { 6d, 2d };
-            for (int i = 0; i < 6; i++)
-                quarterSleep[i] = SeatedIdleMotion.RegisterQuarterSeat(quarterSleep[i], quarter, 1 - Ease((i + .35) / 6),
-                    i < farHandDrops.Length ? farHandDrops[i] : 0);
-            var originalIdle = seated["floor"][0];
-            seated["floor"][0] = UprightProportions(originalIdle, 1, 91, 55);
-            seated["floor"][1] = UprightProportions(seated["floor"][1], .65, 96, 60);
-            seated["floor"][2] = UprightProportions(seated["floor"][2], .32, 98, 70);
             foreach (var clip in seated)
                 if (clip.Key.StartsWith("entry-", StringComparison.Ordinal))
                     for (int i = 0; i < clip.Value.Length; i++)
                         clip.Value[i] = SoftenTransitionInk(clip.Value[i]);
-            // Process both playback directions from the same corrected cels.
-            // Leave the neutral standing and established sleeping drawings untouched.
-            var floor = seated["floor"];
-            for (int i = 1; i < floor.Length - 1; i++)
-            {
-                double edgeLift = i <= 3 ? .36 : i <= 8 ? .58 : i <= 15 ? .60 : .52;
-                double innerLift = i <= 3 ? .24 : i <= 8 ? .42 : i <= 15 ? .46 : .38;
-                floor[i] = SoftenTransitionInk(floor[i], edgeLift, innerLift);
-            }
-            foreach (var clip in seated)
-                if (clip.Key.StartsWith("sleep-", StringComparison.Ordinal) || clip.Key == "recline")
-                    for (int i=0; i<clip.Value.Length-1; i++)
-                        clip.Value[i] = SoftenTransitionInk(clip.Value[i], .12);
             using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("StandingIdle.png"))
             {
                 var idleImg = BitmapFrame.Create(resource, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
@@ -354,23 +330,26 @@ namespace IslaDesktop
             }
             foreach (var pose in SeatPoses)
                 art.Add(pose, seated["idle-" + pose][0]);
-            art.Add(Pose.Lie, seated["recline"].Last());
             var images = art.ToDictionary(item => item.Key, item => Raster(item.Value, Density));
             var reduced = art.ToDictionary(item => item.Key, item => Raster(item.Value, 1));
             var idlePixels = Raster(art[Pose.Idle], IdleDensity);
             using (var file = File.Create(path))
             using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
             {
-                foreach (var item in art) WriteStill(zip, item.Key, item.Value);
+                foreach (var item in art)
+                {
+                    bool keepExactCanvas = Array.IndexOf(SeatPoses, item.Key) >= 0;
+                    WriteStill(zip, item.Key, item.Value, !keepExactCanvas);
+                }
                 var walkFrames = WalkCycle.LoadFrames();
                 for (int frame = 0; frame < WalkFrames; frame++)
-                    WritePng(zip, "stride/" + frame + ".png", walkFrames[frame].Image, SpriteBounds(walkFrames[frame]));
+                    WritePng(zip, "stride/" + frame + ".png", walkFrames[frame].Image, SpriteBounds(walkFrames[frame]), true);
                 var patFrames = PatCycle.LoadFrames();
                 for (int frame = 0; frame < PatFrames; frame++)
-                    WritePng(zip, "pat/" + frame + ".png", patFrames[frame].Image, SpriteBounds(patFrames[frame]));
+                    WritePng(zip, "pat/" + frame + ".png", patFrames[frame].Image, SpriteBounds(patFrames[frame]), true);
                 var shyFrames = ShyCycle.LoadFrames();
                 for (int frame = 0; frame < ShyFrames; frame++)
-                    WritePng(zip, "shy/" + frame + ".png", shyFrames[frame].Image, SpriteBounds(shyFrames[frame]));
+                    WritePng(zip, "shy/" + frame + ".png", shyFrames[frame].Image, SpriteBounds(shyFrames[frame]), true);
                 // Bake 2 crisp single-cel intro frames (zero double-exposure ghosting!) that softly ease the trailing ponytail
                 // between standing-idle-v9 and walk #00 while keeping every leg/boot contour 100% solid.
                 var walk0Hi = Raster(walkFrames[0], IdleDensity);
@@ -421,7 +400,7 @@ namespace IslaDesktop
                         var cel = new Sprite(crop, cropH / 3.0, .5, 1.0);
                         Rect bounds = SpriteBounds(cel);
                         bounds.Offset(floorCx[k] - AnchorX, 0.3);
-                        WritePng(zip, "seated/floor-redraw/" + k + ".png", cel.Image, bounds);
+                        WritePng(zip, "seated/floor-redraw/" + k + ".png", cel.Image, bounds, true);
                     }
                 }
                 // Load the 60-frame V16 Seat-to-Lie video-stabilized sheet (0..19=Sit, 20..39=SitFront, 40..59=SitSide).
@@ -434,17 +413,29 @@ namespace IslaDesktop
                     {
                         var crop = new CroppedBitmap(sheet, new Int32Rect((k % 10) * cw, (k / 10) * ch, cw, ch));
                         crop.Freeze();
-                        WritePng(zip, "seated/seat-recline/" + k + ".png", crop, bounds);
+                        WritePng(zip, "seated/seat-recline/" + k + ".png", crop, bounds, true);
                     }
                 }
-                foreach (var clip in seated)
+                // Write only the runtime-needed seated clips (preserve exact canvas for SeatedIdleMotion donors).
+                foreach (string clipName in SeatArtwork.ClipNames)
                 {
-                    for (int i = 0; i < clip.Value.Length; i++)
+                    if (clipName == "idle-SitFront" || clipName == "Blink-Sit")
                     {
-                        Sprite cel = clip.Value[i];
-                        WritePng(zip, "seated/" + clip.Key + "/" + i + ".png", cel.Image, SpriteBounds(cel));
+                        Sprite donor = seated[clipName][2];
+                        WritePng(zip, "seated/" + clipName + "/0.png", donor.Image, SpriteBounds(donor), false);
+                        continue;
+                    }
+                    bool tightCrop = clipName.StartsWith("entry-", StringComparison.Ordinal) || clipName == "upright-turn";
+                    var frames = seated[clipName];
+                    for (int i = 0; i < frames.Length; i++)
+                    {
+                        Sprite cel = frames[i];
+                        WritePng(zip, "seated/" + clipName + "/" + i + ".png", cel.Image, SpriteBounds(cel), tightCrop);
                     }
                 }
+                var partyRiseFrames = seated["party-rise"];
+                for (int i = 0; i < partyRiseFrames.Length; i++)
+                    WritePng(zip, "seated/party-rise/" + i + ".png", partyRiseFrames[i].Image, SpriteBounds(partyRiseFrames[i]), true);
                 var made = new HashSet<string>();
                 foreach (var pair in Pairs())
                 {
@@ -583,17 +574,94 @@ namespace IslaDesktop
                 sprite.Width, sprite.Height);
         }
 
-        private static void WriteStill(ZipArchive zip, Pose pose, Sprite sprite)
+        private static void WriteStill(ZipArchive zip, Pose pose, Sprite sprite, bool tightCrop = false)
         {
-            WritePng(zip, pose + ".png", sprite.Image, SpriteBounds(sprite));
+            WritePng(zip, pose + ".png", sprite.Image, SpriteBounds(sprite), tightCrop);
         }
 
-        private static void WritePng(ZipArchive zip, string name, BitmapSource image, Rect bounds)
+        private static BitmapSource TightCropBitmap(BitmapSource image, Rect bounds, out Rect croppedBounds)
         {
+            croppedBounds = bounds;
+            // If bounds extend outside the logical [0,0,Width,Height] canvas (e.g. upright-turn),
+            // preserve original bounds so DrawingImage.Bounds and Stretch.Fill mapping remain 100% identical.
+            if (bounds.X < 0 || bounds.Y < 0 || bounds.Right > Width || bounds.Bottom > Height)
+                return image;
+            var src = image.Format == PixelFormats.Bgra32 ? image : new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+            int w = src.PixelWidth, h = src.PixelHeight, stride = w * 4;
+            var pixels = new byte[stride * h];
+            src.CopyPixels(pixels, stride, 0);
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < w; x++)
+                {
+                    int o = row + (x << 2);
+                    if (pixels[o + 3] == 0)
+                    {
+                        // Zero hidden RGB under fully transparent pixels (100% visually identical, improves lossless compression).
+                        pixels[o] = pixels[o + 1] = pixels[o + 2] = 0;
+                        continue;
+                    }
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            if (maxX < minX) { minX = minY = maxX = maxY = 0; }
+            else
+            {
+                // Preserve a 2px transparent guard ring (where present in source) so WPF HighQuality resampling
+                // samples identical zero-alpha neighbors at silhouette boundaries with zero edge-clamp drift.
+                minX = Math.Max(0, minX - 2);
+                minY = Math.Max(0, minY - 2);
+                maxX = Math.Min(w - 1, maxX + 2);
+                maxY = Math.Min(h - 1, maxY + 2);
+                if (Math.Abs(bounds.Width * IdleDensity - w) < 1e-6 && Math.Abs(bounds.Height * IdleDensity - h) < 1e-6)
+                {
+                    // Align crop offsets to exact logical integer steps (mod 3) so WPF's 32-bit float
+                    // MIL/Direct3D transform lands on bit-identical sub-pixel coordinates (0-LSB diff!).
+                    minX -= minX % IdleDensity;
+                    minY -= minY % IdleDensity;
+                    int wantW = ((maxX - minX + 1) + (IdleDensity - 1)) / IdleDensity * IdleDensity;
+                    if (w % IdleDensity != 0) wantW = Math.Min(w - minX, ((maxX - minX + 1 - (w % IdleDensity) + IdleDensity - 1) / IdleDensity) * IdleDensity + (w % IdleDensity));
+                    maxX = Math.Min(w - 1, minX + Math.Max(1, wantW) - 1);
+                    int wantH = ((maxY - minY + 1) + (IdleDensity - 1)) / IdleDensity * IdleDensity;
+                    if (h % IdleDensity != 0) wantH = Math.Min(h - minY, ((maxY - minY + 1 - (h % IdleDensity) + IdleDensity - 1) / IdleDensity) * IdleDensity + (h % IdleDensity));
+                    maxY = Math.Min(h - 1, minY + Math.Max(1, wantH) - 1);
+                }
+            }
+            int cw = maxX - minX + 1, ch = maxY - minY + 1;
+            double cx = bounds.X + (minX * bounds.Width) / w;
+            double cy = bounds.Y + (minY * bounds.Height) / h;
+            double cbw = (cw * bounds.Width) / w;
+            double cbh = (ch * bounds.Height) / h;
+            if (Math.Abs(bounds.Width * IdleDensity - w) < 1e-6 && Math.Abs(bounds.Height * IdleDensity - h) < 1e-6)
+            {
+                double rx = Math.Round(bounds.X * IdleDensity);
+                if (Math.Abs(rx - bounds.X * IdleDensity) < 1e-6) cx = (rx + minX) / IdleDensity;
+                double ry = Math.Round(bounds.Y * IdleDensity);
+                if (Math.Abs(ry - bounds.Y * IdleDensity) < 1e-6) cy = (ry + minY) / IdleDensity;
+                cbw = cw / (double)IdleDensity;
+                cbh = ch / (double)IdleDensity;
+            }
+            croppedBounds = new Rect(cx, cy, cbw, cbh);
+            var outPx = new byte[cw * ch * 4];
+            for (int y = 0; y < ch; y++)
+                Buffer.BlockCopy(pixels, ((minY + y) * w + minX) * 4, outPx, y * cw * 4, cw * 4);
+            var bmp = BitmapSource.Create(cw, ch, src.DpiX, src.DpiY, PixelFormats.Bgra32, null, outPx, cw * 4);
+            bmp.Freeze();
+            return bmp;
+        }
+
+        private static void WritePng(ZipArchive zip, string name, BitmapSource image, Rect bounds, bool tightCrop = false)
+        {
+            if (tightCrop) image = TightCropBitmap(image, bounds, out bounds);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(image));
             using (var png = new MemoryStream())
-            using (var writer = new BinaryWriter(zip.CreateEntry(name, CompressionLevel.Fastest).Open()))
+            using (var writer = new BinaryWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open()))
             {
                 encoder.Save(png);
                 writer.Write(bounds.X);
@@ -739,33 +807,16 @@ namespace IslaDesktop
             bank.seatedIdle.Add(Pose.SitSide, new SeatedIdleMotion(Pose.SitSide, bank.stills[Pose.SitSide],
                 bank.restSequences["Kick-SitSide"], bank.restSequences["Blink-SitSide"]));
             bank.seatedIdle.Add(Pose.SitFront, new SeatedIdleMotion(Pose.SitFront, bank.stills[Pose.SitFront],
-                new DrawingImage[0], new[] { bank.restSequences["idle-SitFront"][2] }));
+                new DrawingImage[0], new[] { bank.restSequences["idle-SitFront"][0] }));
             bank.seatedIdle.Add(Pose.Sit, new SeatedIdleMotion(Pose.Sit, bank.stills[Pose.Sit],
-                new DrawingImage[0], new[] { bank.restSequences["Blink-Sit"][2] }));
+                new DrawingImage[0], new[] { bank.restSequences["Blink-Sit"][0] }));
             bank.sleep = new SleepMotion();
             bank.stills[Pose.Lie] = bank.sleep.Rest;
-            var floor = bank.restSequences["floor"];
-            floor[floor.Length - 1] = bank.sleep.Rest;
             var floorRedraw = bank.restSequences["floor-redraw"];
             bank.floorPlay = new DrawingImage[floorRedraw.Length + 2];
             bank.floorPlay[0] = bank.stills[Pose.Idle];
             for (int i = 0; i < floorRedraw.Length; i++) bank.floorPlay[i + 1] = floorRedraw[i];
             bank.floorPlay[bank.floorPlay.Length - 1] = bank.sleep.Rest;
-            var recline = bank.restSequences["recline"];
-            var settle = SleepMotion.Settle();
-            bank.reclineTail = new DrawingImage[16 + settle.Length + 1];
-            for (int i = 0; i < 16; i++)
-            {
-                var sprite = (ImageDrawing)((DrawingGroup)recline[i].Drawing).Children[1];
-                var rect = sprite.Rect;
-                rect.Offset(10.3 * Ease(i / 16.0), 0);
-                recline[i] = Drawing((BitmapSource)sprite.ImageSource, rect);
-                bank.reclineTail[i] = recline[i];
-            }
-            for (int i = 0; i < settle.Length; i++) bank.reclineTail[16 + i] = settle[i];
-            bank.reclineTail[bank.reclineTail.Length - 1] = bank.sleep.Rest;
-            for (int i = 16; i < 26; i++) recline[i] = settle[(i - 16) / 2];
-            recline[26] = bank.sleep.Rest;
             bank.RegisterRestBounds();
             return bank;
         }

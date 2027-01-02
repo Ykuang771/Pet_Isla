@@ -12,11 +12,13 @@ namespace IslaDesktop
     {
         public static readonly string[] ClipNames =
         {
-            "idle-Sit", "idle-SitFront", "idle-SitSide", "hair-Sit", "hair-SitFront", "hair-SitSide",
-            "sleep-Sit", "sleep-SitFront", "sleep-SitSide", "recline", "floor",
             "entry-Sit", "entry-SitFront", "entry-SitSide", "upright-turn",
-            "Kick-Sit", "Blink-Sit", "Nod-Sit", "Tilt-Sit",
-            "Kick-SitSide", "Blink-SitSide", "Nod-SitSide", "Tilt-SitSide"
+            "Blink-Sit", "Kick-SitSide", "Blink-SitSide", "idle-SitFront"
+        };
+
+        private static readonly string[] BakeOnlyClips =
+        {
+            "idle-Sit", "idle-SitSide"
         };
 
         public static int FrameCount(string name)
@@ -24,26 +26,35 @@ namespace IslaDesktop
             switch (name)
             {
                 case "idle-Sit": case "idle-SitSide": return 1;
-                case "idle-SitFront": return 6;
-                case "hair-SitFront": return 32;
-                case "hair-Sit": case "hair-SitSide": return 88;
-                case "sleep-Sit": case "sleep-SitFront": case "sleep-SitSide": return 22;
+                case "idle-SitFront": return 1; // only blink donor [2] is needed at runtime
                 case "entry-Sit": case "entry-SitFront": case "entry-SitSide": return 9;
                 case "upright-turn": return 4;
-                case "recline": return 27;
-                case "floor": return 19;
-                case "Kick-Sit": case "Kick-SitSide": return 14;
-                case "Blink-Sit": case "Blink-SitSide": return 3;
-                case "Nod-Sit": case "Nod-SitSide": return 10;
-                case "Tilt-Sit": case "Tilt-SitSide": return 15;
+                case "Kick-SitSide": return 14;
+                case "Blink-Sit": return 1; // only blink donor [2] is needed at runtime
+                case "Blink-SitSide": return 3;
                 default: throw new InvalidDataException("Unknown seated clip: " + name);
+            }
+        }
+
+        private static int AtlasFrameCount(string name)
+        {
+            switch (name)
+            {
+                case "idle-Sit": case "idle-SitSide": return 1;
+                case "idle-SitFront": return 6;
+                case "entry-Sit": case "entry-SitFront": case "entry-SitSide": return 9;
+                case "upright-turn": return 4;
+                case "Kick-SitSide": return 14;
+                case "Blink-Sit": case "Blink-SitSide": return 3;
+                default: return 0;
             }
         }
 
         public static Dictionary<string, Sprite[]> Load()
         {
             var result = new Dictionary<string, Sprite[]>();
-            foreach (string name in ClipNames) result.Add(name, new Sprite[FrameCount(name)]);
+            foreach (string name in ClipNames) result.Add(name, new Sprite[AtlasFrameCount(name)]);
+            foreach (string name in BakeOnlyClips) result.Add(name, new Sprite[AtlasFrameCount(name)]);
             LoadAtlas(result, "SeatCels.png", "SeatCels.csv");
             LoadAtlas(result, "SeatEntry.png", "SeatEntry.csv");
             LoadTurnSheet(result["upright-turn"]);
@@ -85,7 +96,8 @@ namespace IslaDesktop
                 {
                     string[] fields = line.Split(',');
                     if (fields.Length != 9) throw new InvalidDataException("Invalid seated cel: " + line);
-                    var frames = result[fields[0]];
+                    Sprite[] frames;
+                    if (!result.TryGetValue(fields[0], out frames)) continue;
                     int index = Number(fields, 1);
                     var crop = new Int32Rect(Number(fields, 2), Number(fields, 3), Number(fields, 4), Number(fields, 5));
                     int pivotX = Number(fields, 6), pivotY = Number(fields, 7);

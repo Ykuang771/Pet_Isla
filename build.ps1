@@ -48,7 +48,7 @@ try {
         if (Test-Path -LiteralPath $bakeLog) { Get-Content -LiteralPath $bakeLog }
         throw "Isla animation bake failed ($($process.ExitCode))"
     }
-    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\party-bridge.png,PartyBridge.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$PSScriptRoot\art\sleep-hair.png,SleepHair.png" "/resource:$PSScriptRoot\art\sleep-settle.png,SleepSettle.png" "/resource:$fontResources,IslaDesktop.g.resources" @sources
+    & $compiler @options "/out:$exe" "/resource:$motions,Motions.zip" "/resource:$PSScriptRoot\art\party.png,Party.png" "/resource:$PSScriptRoot\art\party-between.png,PartyBetween.png" "/resource:$PSScriptRoot\art\party-return.png,PartyReturn.png" "/resource:$PSScriptRoot\art\party-bridge.png,PartyBridge.png" "/resource:$PSScriptRoot\art\sleep-tuck.png,SleepTuck.png" "/resource:$fontResources,IslaDesktop.g.resources" @sources
     if ($LASTEXITCODE -ne 0) { throw "Isla build failed ($LASTEXITCODE)" }
     $destination = Join-Path $PSScriptRoot 'IslaDesktop.exe'
     if (Test-Path -LiteralPath $destination) { [IO.File]::Replace($exe, $destination, [NullString]::Value) }

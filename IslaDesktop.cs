@@ -1991,7 +1991,7 @@ namespace IslaDesktop
                 motion.FloorRestingAt(1) != motion.At(Pose.Lie, Pose.Lie, 0) ||
                 motion.FloorRestBounds.Bottom > 2)
                 throw new InvalidDataException("Floor sleep has a standing start, grounded frames, and a distinct endpoint");
-            int floorFrames = SeatArtwork.FrameCount("floor");
+            int floorFrames = 19;
             Rect occupied = motion.FloorClearanceAt(0);
             for (int frame = 1; frame < floorFrames; frame++)
             {

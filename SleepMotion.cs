@@ -50,38 +50,6 @@ namespace IslaDesktop
             return Math.Pow(0.5 * (1.0 - Math.Cos(phase)), 1.35);
         }
 
-        // Two exposures per drawing, then the same sleeping cel as the floor route.
-        public static DrawingImage[] Settle()
-        {
-            var frames = new DrawingImage[5];
-            int[] bottom = { 375, 372, 776, 775, 1165 };
-            int[] left = { 36, 657, 48, 654, 42 };
-            int[] right = { 590, 1202, 595, 1207, 595 };
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SleepSettle.png"))
-            {
-                var png = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                var sheet = new FormatConvertedBitmap(png.Frames[0], PixelFormats.Pbgra32, null, 0);
-                for (int i = 0; i < frames.Length; i++)
-                {
-                    int width = right[i] - left[i] + 16;
-                    const int height = 326;
-                    var data = new byte[width * height * 4];
-                    sheet.CopyPixels(new Int32Rect(left[i] - 8, bottom[i] - height + 5, width, height), data, width * 4, 0);
-                    MotionFrames.RemoveDetachedPixels(data, width);
-                    for (int p = 0; p < data.Length; p += 4)
-                        if (data[p + 3] < 24) Array.Clear(data, p, 4);
-                    Art.ApplyRestPalettePixels(data, true, 18, 12, 7.5);
-                    var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, data, width * 4);
-                    bitmap.Freeze();
-                    double unit = (116 + i * 1.45) / (width - 16);
-                    double baseY = 176.1 - i * 0.375;
-                    frames[i] = MotionFrames.Drawing(bitmap, new Rect(34 - i * .94 - 8 * unit,
-                        baseY - (height - 5) * unit, width * unit, height * unit));
-                }
-            }
-            return frames;
-        }
-
         public SleepMotion()
         {
             BitmapSource sheet;
