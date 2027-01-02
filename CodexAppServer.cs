@@ -15,7 +15,8 @@ namespace IslaDesktop
         {
             using (var process = Process.Start(new ProcessStartInfo(FindExecutable(), "app-server") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = UsagePanel.EmptyWorkDir()
             }))
             {
                 process.ErrorDataReceived += delegate { };
@@ -54,10 +55,10 @@ namespace IslaDesktop
         private static Dictionary<string, object> ReadReply(Process process, JavaScriptSerializer serializer,
             Stopwatch clock, string expected)
         {
-            while (clock.ElapsedMilliseconds < 15000)
+            while (clock.ElapsedMilliseconds < 25000)
             {
                 Task<string> read = process.StandardOutput.ReadLineAsync();
-                if (!read.Wait(Math.Max(1, 15000 - (int)clock.ElapsedMilliseconds)) || read.Result == null) return null;
+                if (!read.Wait(Math.Max(1, 25000 - (int)clock.ElapsedMilliseconds)) || read.Result == null) return null;
                 var reply = serializer.Deserialize<Dictionary<string, object>>(read.Result);
                 object id, result;
                 if (reply == null || !reply.TryGetValue("id", out id) ||

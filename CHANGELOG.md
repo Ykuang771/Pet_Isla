@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.0.48
+
+- 修复用量面板中 Antigravity 额度偶发显示「暂不可用」的问题：
+  - 将 `agy.exe usage --json` 与 `codex app-server` 的子进程工作目录改至独立空目录 `%LOCALAPPDATA%\IslaDesktop\cli-wd`，避免继承程序目录时扫描 `voice-source-local` 等大目录导致鉴权超时，并将超时上限放宽至 30s / 25s。
+  - 修复关闭弹窗时丢弃尚未返回的异步查询结果的问题；拉取期间明确显示「读取中…」而非「暂不可用」，并在偶发刷新失败时保留上次有效额度缓存（「缓存 · HH:mm」）。
+  - 启动 3 秒后执行一次轻量级额度预热（无常驻轮询、不加载 `winsqlite3` / `FileSystemWatcher`），双击打开面板即可立即呈现 Codex 与 Antigravity 额度环。
+
 ## 1.0.47
 
 - **高刷屏自适应帧率调度、EXE 体积再瘦身、内存再压低与工作区大清理（100% 无损保真）**：

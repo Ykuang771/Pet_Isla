@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.47.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.48.0")]
 
 namespace IslaDesktop
 {
@@ -233,6 +233,7 @@ namespace IslaDesktop
                 {
                     initialTrimDone = true;
                     MotionFrames.TrimMemory();
+                    if (interactive) UsagePanel.WarmUpQuotasAsync();
                 }
                 else motion.EvictIdle();
             };

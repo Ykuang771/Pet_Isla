@@ -31,8 +31,9 @@ namespace IslaDesktop
         private readonly DispatcherTimer localTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly DispatcherTimer geminiTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
-        private bool readingLocal, readingCodex, readingGemini, running;
-        private DateTimeOffset geminiFetched;
+        private bool readingLocal, readingCodex, readingGemini, running, disposed;
+        private static volatile Quotas warmCodex, warmGemini;
+        private static int warmStarted;
         private FileSystemWatcher watcher;
         private readonly DispatcherTimer writeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
         private static readonly string DbPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -76,10 +77,14 @@ namespace IslaDesktop
             };
             codexTimer.Tick += RefreshCodex;
             geminiTimer.Tick += RefreshGemini;
+            if (warmCodex != null) codex.Show(warmCodex);
+            if (warmGemini != null) antigravity.Show(warmGemini);
             Opened += delegate
             {
                 codexTimer.Interval = TimeSpan.FromSeconds(15);
                 geminiTimer.Interval = TimeSpan.FromSeconds(30);
+                if (warmCodex != null && !codex.HasSnapshot) codex.Show(warmCodex);
+                if (warmGemini != null && !antigravity.HasSnapshot) antigravity.Show(warmGemini);
                 StartPolling();
                 RefreshLocal(this, EventArgs.Empty);
                 RefreshCodex(this, EventArgs.Empty);
@@ -205,6 +210,26 @@ namespace IslaDesktop
             geminiTimer.Stop();
         }
 
+        internal static string EmptyWorkDir()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IslaDesktop", "cli-wd");
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+            catch { return Path.GetTempPath(); }
+        }
+
+        // Single one-shot background pre-warm at startup so first double-click shows both rings immediately
+        // without continuous background polling or loading winsqlite3/FileSystemWatcher.
+        internal static void WarmUpQuotasAsync()
+        {
+            if (System.Threading.Interlocked.Exchange(ref warmStarted, 1) != 0) return;
+            Task.Run(() => { var c = ReadOrNull(ReadCodex); if (c != null) warmCodex = c; });
+            Task.Run(() => { var g = ReadOrNull(ReadGemini); if (g != null) warmGemini = g; });
+        }
+
         public void Start()
         {
             if (IsOpen) StartPolling();
@@ -212,19 +237,20 @@ namespace IslaDesktop
 
         public void Stop()
         {
+            disposed = true;
             StopPolling();
             IsOpen = false;
         }
 
         private async void RefreshLocal(object sender, EventArgs e)
         {
-            if (!running) return;
+            if (!running || disposed) return;
             if (readingLocal) { writeTimer.Start(); return; }
             readingLocal = true;
             try
             {
                 var daily = await Task.Run(() => ReadOrNull(() => ReadCcUsage(DateTimeOffset.UtcNow)));
-                if (running)
+                if (!disposed)
                 {
                     ShowUsage(daily);
                     codex.RefreshClock();
@@ -236,28 +262,38 @@ namespace IslaDesktop
 
         private async void RefreshCodex(object sender, EventArgs e)
         {
-            if (readingCodex) return;
+            if (readingCodex || disposed) return;
             readingCodex = true;
+            codex.SetLoading(true);
             try
             {
                 var snapshot = await Task.Run(() => ReadOrNull(ReadCodex));
-                if (running && snapshot != null) codex.Show(snapshot);
+                if (snapshot != null) warmCodex = snapshot;
+                if (!disposed)
+                {
+                    codex.SetLoading(false);
+                    if (snapshot != null) codex.Show(snapshot);
+                    else codex.RefreshClock();
+                }
             }
             finally { readingCodex = false; }
         }
 
         private async void RefreshGemini(object sender, EventArgs e)
         {
-            if (readingGemini) return;
+            if (readingGemini || disposed) return;
             readingGemini = true;
+            antigravity.SetLoading(true);
             try
             {
                 var snapshot = await Task.Run(() => ReadOrNull(ReadGemini));
-                if (!running) return;
-                if (snapshot != null) geminiFetched = DateTimeOffset.UtcNow;
-                if (snapshot != null || DateTimeOffset.UtcNow - geminiFetched > TimeSpan.FromMinutes(5))
-                    antigravity.Show(snapshot);
-                else antigravity.RefreshClock();
+                if (snapshot != null) warmGemini = snapshot;
+                if (!disposed)
+                {
+                    antigravity.SetLoading(false);
+                    if (snapshot != null) antigravity.Show(snapshot);
+                    else antigravity.RefreshClock();
+                }
             }
             finally { readingGemini = false; }
         }
@@ -328,17 +364,17 @@ namespace IslaDesktop
             using (var process = Process.Start(new ProcessStartInfo {
                 FileName = File.Exists(installed) ? installed : "agy.exe", Arguments = "usage --json",
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                RedirectStandardError = true, WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
+                RedirectStandardError = true, WorkingDirectory = EmptyWorkDir()
             }))
             {
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(15000))
+                if (!process.WaitForExit(30000))
                 {
                     try { process.Kill(); } catch (InvalidOperationException) { }
                     return null;
                 }
-                if (process.ExitCode != 0 || !Task.WaitAll(new Task[] { stdout, stderr }, 1000)) return null;
+                if (process.ExitCode != 0 || !Task.WaitAll(new Task[] { stdout, stderr }, 2000)) return null;
                 return ParseGemini(Json(stdout.Result));
             }
         }
@@ -359,7 +395,7 @@ namespace IslaDesktop
                     if (String(bucket, "id") == "gemini-weekly" && String(bucket, "window") == "weekly") week = quota;
                 }
             }
-            return Quotas.From(session, week);
+            return Quotas.From(session, week, DateTimeOffset.UtcNow);
         }
 
         private static readonly DateTimeOffset Epoch = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -499,6 +535,15 @@ namespace IslaDesktop
             private readonly TextBlock freshness = Label("", 10, Muted);
             private Quotas snapshot;
             private Quota session, week;
+            private bool loading;
+            public bool HasSnapshot { get { return snapshot != null; } }
+
+            public void SetLoading(bool value)
+            {
+                if (loading == value) return;
+                loading = value;
+                if (snapshot == null) RefreshClock();
+            }
 
             private readonly TextBlock sessionPace = Label("", 10, Ink, true);
             private readonly TextBlock weekPace = Label("", 10, Ink, true);
@@ -598,8 +643,8 @@ namespace IslaDesktop
                 var now = DateTimeOffset.UtcNow;
                 session = Current(snapshot == null ? null : snapshot.Session, now);
                 week = Current(snapshot == null ? null : snapshot.Week, now);
-                ShowWindow(session, sessionValue, sessionReset, sessionPace, sessionGap, now, false, snapshot != null && snapshot.Session != null);
-                ShowWindow(week, weekValue, weekReset, weekPace, weekGap, now, true, snapshot != null && snapshot.Week != null);
+                ShowWindow(session, sessionValue, sessionReset, sessionPace, sessionGap, now, false, snapshot != null && snapshot.Session != null, loading);
+                ShowWindow(week, weekValue, weekReset, weekPace, weekGap, now, true, snapshot != null && snapshot.Week != null, loading);
                 var fetched = snapshot == null ? null : snapshot.Fetched;
                 bool cached = fetched.HasValue && now - fetched.Value > TimeSpan.FromMinutes(5);
                 freshness.Visibility = cached ? Visibility.Visible : Visibility.Hidden;
@@ -612,11 +657,11 @@ namespace IslaDesktop
             { return quota != null && quota.Reset <= now ? null : quota; }
 
             private static void ShowWindow(Quota quota, TextBlock value, TextBlock reset, TextBlock pace, TextBlock gap,
-                DateTimeOffset now, bool weekly, bool wasReported)
+                DateTimeOffset now, bool weekly, bool wasReported, bool isLoading)
             {
                 value.Text = quota == null ? "—" : decimal.Round(quota.Remaining).ToString(Numbers) + "%";
                 gap.Text = pace.Text = "";
-                if (quota == null) { reset.Text = wasReported ? "等待刷新" : "暂不可用"; return; }
+                if (quota == null) { reset.Text = isLoading ? "读取中…" : (wasReported ? "等待刷新" : "暂不可用"); return; }
                 if (!quota.Reset.HasValue) { reset.Text = "未开始计时"; return; }
                 var left = quota.Reset.Value - now;
                 pace.Text = Pace(quota.Remaining, left, weekly);
