@@ -124,6 +124,7 @@ namespace IslaDesktop
 
         public void Tick(DateTime now)
         {
+            if (Data.Alarms.Count == 0 && !Data.FocusEndsUtc.HasValue) return;
             var messages = Data.Alarms.Where(alarm => alarm.EndsUtc <= now).OrderBy(alarm => alarm.EndsUtc).Select(alarm => alarm.Text).ToList();
             if (Data.FocusEndsUtc.HasValue && Data.FocusEndsUtc.Value <= now)
             {

@@ -306,6 +306,7 @@ namespace IslaDesktop
 
         private readonly uint processId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
         private ScreenSurface foreground;
+        private IntPtr lastFgHandle;
         public double ScaleX = 1;
         public double ScaleY = 1;
 
@@ -362,14 +363,13 @@ namespace IslaDesktop
             uint pid;
             GetWindowThreadProcessId(handle, out pid);
             if (pid == processId) return null;
-            var className = new StringBuilder(96);
-            GetClassName(handle, className, className.Capacity);
-            var windowClass = className.ToString();
-            if (windowClass == "WorkerW" || windowClass == "Progman") return null;
+            ClassBuf.Clear();
+            GetClassName(handle, ClassBuf, ClassBuf.Capacity);
+            if (Matches(ClassBuf, "WorkerW") || Matches(ClassBuf, "Progman")) return null;
             int cloaked;
             if (DwmGetWindowAttribute(handle, 14, out cloaked, 4) == 0 && cloaked != 0) return null;
             NativeRect native;
-            bool taskbar = windowClass == "Shell_TrayWnd" || windowClass == "Shell_SecondaryTrayWnd";
+            bool taskbar = Matches(ClassBuf, "Shell_TrayWnd") || Matches(ClassBuf, "Shell_SecondaryTrayWnd");
             if (taskbar ? !GetWindowRect(handle, out native) :
                 DwmGetWindowAttribute(handle, 9, out native, Marshal.SizeOf(typeof(NativeRect))) != 0 && !GetWindowRect(handle, out native)) return null;
             if (native.Right <= native.Left || native.Bottom <= native.Top) return null;
@@ -395,15 +395,18 @@ namespace IslaDesktop
             return new SurfaceStack(surfaces);
         }
 
-        public void ObserveForeground()
+        public void ObserveForeground(bool force = false)
         {
-            var next = Read(GetForegroundWindow());
+            var fg = GetForegroundWindow();
+            if (!force && fg == lastFgHandle && foreground != null) return;
+            lastFgHandle = fg;
+            var next = Read(fg);
             if (next != null) foreground = next;
         }
 
         public string ForegroundTitle()
         {
-            ObserveForeground();
+            ObserveForeground(true);
             if (foreground == null || Read(foreground.Handle) == null) return "";
             var title = new StringBuilder(73);
             GetWindowText(foreground.Handle, title, title.Capacity);

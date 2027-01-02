@@ -265,6 +265,10 @@ namespace IslaDesktop
         private decimal? displayedTotal;
         private Dock? lastSide;
         private double layoutScale = 1;
+        private Rect lastPlacedChar, lastPlacedWork;
+        private double lastPlacedFeet;
+        private Rect? lastPlacedTaskbar;
+        private bool lastPlacedDrag;
 
         internal event Action<System.Drawing.Point> MenuRequested;
         internal string DisplayedNumber { get { return label.Text; } }
@@ -367,6 +371,12 @@ namespace IslaDesktop
             Rect? taskbar = null)
         {
             if (!total.HasValue) { if (IsVisible) Hide(); return; }
+            if (IsVisible && frame.Opacity == 1 && displayedTotal == total && Topmost == pet.Topmost &&
+                lastPlacedChar == character && lastPlacedFeet == feetCenter && lastPlacedWork == workArea &&
+                lastPlacedTaskbar == taskbar && lastPlacedDrag == dragging)
+                return;
+            lastPlacedChar = character; lastPlacedFeet = feetCenter; lastPlacedWork = workArea;
+            lastPlacedTaskbar = taskbar; lastPlacedDrag = dragging;
             if (displayedTotal != total)
             {
                 displayedTotal = total;

@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.48.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.49.0")]
 
 namespace IslaDesktop
 {
@@ -219,6 +219,11 @@ namespace IslaDesktop
                     pendingPat.Stop();
                     if (usagePanel != null) usagePanel.IsOpen = false;
                     HideInputBadge();
+                    if (interactive)
+                    {
+                        character.Source = motion.At(Pose.Idle, Pose.Idle, 0);
+                        motion.EvictAll(true);
+                    }
                 }
             };
             scheduler.Tick += delegate
@@ -284,7 +289,7 @@ namespace IslaDesktop
             if (activity == Activity.Pat || activity == Activity.Shy) return 30;
             if ((activity == Activity.FloorRest || activity == Activity.Sit) && seatedRest.Recline == 1)
             {
-                if (seatedRest.NeedsFineSleepStep || (inputBadge != null && inputBadge.IsVisible)) return 32;
+                if (seatedRest.NeedsFineSleepStep || !double.IsNaN(hoverSince) || (inputBadge != null && inputBadge.IsVisible)) return 32;
                 return 80;
             }
             if (activity == Activity.Sit)
@@ -369,9 +374,9 @@ namespace IslaDesktop
             bool hovered = captured && isDrag && !dragHoverBounds.IsEmpty
                 ? DragHoverContains(new Point(cursor.X / surfaces.ScaleX, cursor.Y / surfaces.ScaleY))
                 : DesktopSurfaces.IsWindowAtPoint(windowHandle, cursor);
-            bool overToolbar = !captured && inputBadge.IsVisible &&
+            bool overToolbar = !captured && inputBadge != null && inputBadge.IsVisible &&
                 DesktopSurfaces.IsWindowAtPoint(inputBadge.Handle, cursor);
-            UpdateInputBadge(hovered, nowSeconds, overToolbar || inputMenuOpen);
+            if (inputBadge != null) UpdateInputBadge(hovered, nowSeconds, overToolbar || inputMenuOpen);
             UpdateRenderPacing();
         }
 
@@ -1648,6 +1653,13 @@ namespace IslaDesktop
             Draw(Pose.Idle, Pose.Idle, 1, 0, 0, interactive ? motion.StandingLiveAt(standingTime, eyes) : motion.StandingAt(standingTime, eyes));
         }
 
+        private void PreviewParty()
+        {
+            if (!IsVisible) Show();
+            RecordInput();
+            if (partyCount == 0) { previewParty = true; UpdateRenderPacing(); }
+        }
+
         private void PreviewPerformance(IdlePerformance scene)
         {
             WhenUpright(delegate
@@ -1655,6 +1667,7 @@ namespace IslaDesktop
                 Place(Clamp(root));
                 StartReaction(Activity.Idle);
                 previewPerformance = scene;
+                UpdateRenderPacing();
             });
         }
 

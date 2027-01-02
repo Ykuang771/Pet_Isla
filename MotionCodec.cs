@@ -1162,6 +1162,7 @@ namespace IslaDesktop
 
             private void AdvanceTo(int index)
             {
+                currentImage = null;
                 int targetChunk = index / keyInterval;
                 if (planar == null)
                 {

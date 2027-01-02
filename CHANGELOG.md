@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.0.49
+
+- **全链路隐性竞态、编码边界与零分配细节排查修复**：
+  - **消除用量查询竞态与编码隐患**：`UsagePanel` 启动预热与打开面板刷新共享同一在途 `Task<Quotas>`，避免启动后立即双击时并发拉起两个 `agy.exe`/`codex.exe` 子进程；`CodexAppServer` 改用显式无 BOM `UTF8Encoding(false)` 写入 JSON-RPC 并指定 UTF-8 读取（彻底免疫系统控制台代码页/BOM 导致第 1 行反序列化失败）；`agy.exe` 显式指定 UTF-8 标准输出编码；冻结面板静态画刷。
+  - **修复 3 处细微状态边界**：`SeatedRest` 先判定 `drowsy` 再计算 `maxDt`，确保睡眠唤醒首帧严格使用 `1/30s` 平滑起势；`StreamingClip.AdvanceTo` 推进索引时清除 `currentImage` 缓存，防止混合调用 `GetPixelsCopy`/`GetFrame` 命中过期帧；睡眠态鼠标刚悬停（`hoverSince`）即提前切入 `32ms` 帧率并同步完善礼炮/演出预览的帧率唤醒。
+  - **零分配常驻减负与托盘隐藏秒回收**：`DesktopSurfaces.ObserveForeground` 在前台窗口句柄未变时跳过每 500ms 的 Win32/DWM 探测与 `StringBuilder` 分配；`Planner.Tick` 无闹钟/专注时 0 分配短路返回；`StatsStore` 复用静态 `JavaScriptSerializer`；`InputCountBadge.Place` 稳态悬停跳过每秒 30–60 次重复 WPF `Measure`；隐藏艾拉至托盘时立即释放 `character.Source` 实时位图并全量回收缓存。
+
 ## 1.0.48
 
 - 修复用量面板中 Antigravity 额度偶发显示「暂不可用」的问题：

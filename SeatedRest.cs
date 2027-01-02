@@ -105,12 +105,6 @@ namespace IslaDesktop
         private void AdvanceRest(double now, bool canRecline, bool sideView, bool floor, bool profile, bool front = false,
             double breathSeconds = SeatedIdleMotion.BreathSeconds)
         {
-            // Keep the elapsed time on ordinary frames, including high-refresh displays and paced sleep ticks (<=150ms).
-            // A stalled render (>150ms) still resumes smoothly near the last visible pose.
-            double rawDt = now - lastFrame;
-            double maxDt = (Recline == 1 && !NeedsFineSleepStep && rawDt <= 0.15) ? 0.15 : (1d / 30);
-            double dt = Math.Max(0, Math.Min(maxDt, rawDt));
-            lastFrame = now;
             if (preview && Recline == 0 && !previewStarted.HasValue)
             {
                 previewStarted = now;
@@ -118,6 +112,12 @@ namespace IslaDesktop
             }
             bool drowsy = (canRecline && now - lastInput >= IdleSeconds) ||
                 (previewStarted.HasValue && now - previewStarted.Value >= PreviewWait);
+            // Keep the elapsed time on ordinary frames, including high-refresh displays and paced sleep ticks (<=150ms).
+            // A wake-up (drowsy == false) or stalled render (>150ms) always clamps to 1/30s for smooth recovery.
+            double rawDt = now - lastFrame;
+            double maxDt = (drowsy && Recline == 1 && !NeedsFineSleepStep && rawDt <= 0.15) ? 0.15 : (1d / 30);
+            double dt = Math.Max(0, Math.Min(maxDt, rawDt));
+            lastFrame = now;
             if (Recline == 0 && !floor)
             {
                 if (sideView)

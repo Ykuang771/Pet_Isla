@@ -56,6 +56,7 @@ public class CounterModel {
     void Add(int kind) { Today.Add(kind); Data.Total.Add(kind); Session.Add(kind); }
 }
 public static class StatsStore {
+    static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static DateTime lastHistory=DateTime.MinValue;
     static string HistoryDirectory(string path){return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)),"counter-backups");}
     public static SavedStats Load(string path, string historyDirectory = null) {
@@ -69,7 +70,7 @@ public static class StatsStore {
         foreach (string file in candidates) {
             if (!File.Exists(file)) continue;
             try {
-                SavedStats d = new JavaScriptSerializer().Deserialize<SavedStats>(File.ReadAllText(file));
+                SavedStats d = Json.Deserialize<SavedStats>(File.ReadAllText(file));
                 if (d == null || d.Version != 1 || d.Total == null || d.Days == null) throw new InvalidDataException("统计文件格式无效");
                 foreach (Counts c in d.Days.Values) Validate(c);
                 Validate(d.Total);
@@ -88,7 +89,7 @@ public static class StatsStore {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         Validate(data.Total);
         string temp = path + ".tmp";
-        string json=new JavaScriptSerializer().Serialize(data);
+        string json=Json.Serialize(data);
         DurableWrite(temp,json);
         if (File.Exists(path)) File.Replace(temp, path, path + ".bak"); else File.Move(temp, path);
         if((DateTime.UtcNow-lastHistory).TotalMinutes>=5){

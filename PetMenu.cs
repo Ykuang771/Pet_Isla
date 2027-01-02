@@ -266,7 +266,7 @@ namespace IslaDesktop
                     Row(Cup,"浮空茶室",delegate {pet.PreviewPerformance(IdlePerformance.Tea);});
                     Row("M2,10 L22,2 15,22 10,14 Z M10,14 L22,2","纸翼捎信",delegate {pet.PreviewPerformance(IdlePerformance.Letter);});
                     Rule();
-                    Row(Star,"万次礼炮",delegate {if(!pet.IsVisible)pet.Show();pet.RecordInput();if(pet.partyCount==0)pet.previewParty=true;},false,"预览");
+                    Row(Star,"万次礼炮",pet.PreviewParty,false,"预览");
                     Row(Moon,"坐着入睡",pet.PreviewSeatedRest,false,"预览");
                     Row(Moon,"站着入睡",pet.BeginFloorRest,false,"预览",null,pet.activity==Activity.Idle||pet.activity==Activity.FloorRest);
                 }

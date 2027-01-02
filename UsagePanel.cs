@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -32,7 +33,9 @@ namespace IslaDesktop
         private readonly DispatcherTimer codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly DispatcherTimer geminiTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         private bool readingLocal, readingCodex, readingGemini, running, disposed;
+        private static readonly object WarmGate = new object();
         private static volatile Quotas warmCodex, warmGemini;
+        private static Task<Quotas> pendingCodex, pendingGemini;
         private static int warmStarted;
         private FileSystemWatcher watcher;
         private readonly DispatcherTimer writeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
@@ -221,13 +224,41 @@ namespace IslaDesktop
             catch { return Path.GetTempPath(); }
         }
 
+        private static Task<Quotas> FetchCodexShared()
+        {
+            lock (WarmGate)
+            {
+                if (pendingCodex == null || pendingCodex.IsCompleted)
+                    pendingCodex = Task.Run(() => {
+                        var c = ReadOrNull(ReadCodex);
+                        if (c != null) warmCodex = c;
+                        return c;
+                    });
+                return pendingCodex;
+            }
+        }
+
+        private static Task<Quotas> FetchGeminiShared()
+        {
+            lock (WarmGate)
+            {
+                if (pendingGemini == null || pendingGemini.IsCompleted)
+                    pendingGemini = Task.Run(() => {
+                        var g = ReadOrNull(ReadGemini);
+                        if (g != null) warmGemini = g;
+                        return g;
+                    });
+                return pendingGemini;
+            }
+        }
+
         // Single one-shot background pre-warm at startup so first double-click shows both rings immediately
         // without continuous background polling or loading winsqlite3/FileSystemWatcher.
         internal static void WarmUpQuotasAsync()
         {
             if (System.Threading.Interlocked.Exchange(ref warmStarted, 1) != 0) return;
-            Task.Run(() => { var c = ReadOrNull(ReadCodex); if (c != null) warmCodex = c; });
-            Task.Run(() => { var g = ReadOrNull(ReadGemini); if (g != null) warmGemini = g; });
+            FetchCodexShared();
+            FetchGeminiShared();
         }
 
         public void Start()
@@ -267,8 +298,7 @@ namespace IslaDesktop
             codex.SetLoading(true);
             try
             {
-                var snapshot = await Task.Run(() => ReadOrNull(ReadCodex));
-                if (snapshot != null) warmCodex = snapshot;
+                var snapshot = await FetchCodexShared();
                 if (!disposed)
                 {
                     codex.SetLoading(false);
@@ -286,8 +316,7 @@ namespace IslaDesktop
             antigravity.SetLoading(true);
             try
             {
-                var snapshot = await Task.Run(() => ReadOrNull(ReadGemini));
-                if (snapshot != null) warmGemini = snapshot;
+                var snapshot = await FetchGeminiShared();
                 if (!disposed)
                 {
                     antigravity.SetLoading(false);
@@ -364,7 +393,8 @@ namespace IslaDesktop
             using (var process = Process.Start(new ProcessStartInfo {
                 FileName = File.Exists(installed) ? installed : "agy.exe", Arguments = "usage --json",
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                RedirectStandardError = true, WorkingDirectory = EmptyWorkDir()
+                RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = EmptyWorkDir()
             }))
             {
                 var stdout = process.StandardOutput.ReadToEndAsync();
@@ -463,7 +493,12 @@ namespace IslaDesktop
                 ? (DateTimeOffset?)result : null;
         }
 
-        private static Brush Brush(string hex) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
+        private static Brush Brush(string hex)
+        {
+            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            b.Freeze();
+            return b;
+        }
 
         private static TextBlock Label(string text, double size, Brush color, bool strong = false)
         {
